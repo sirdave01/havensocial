@@ -4,8 +4,10 @@ import Link from 'next/link';
 import {
   FileText,
   Image as ImageIcon,
+  Mic,
   Paperclip,
   Send,
+  Square,
   Video,
   X,
 } from 'lucide-react';
@@ -24,7 +26,7 @@ type MessageMediaItem = {
   media_id: string;
   message_id: string;
   media_url: string;
-  media_type: 'IMAGE' | 'VIDEO' | 'GIF' | 'FILE' | string;
+  media_type: 'IMAGE' | 'VIDEO' | 'GIF' | 'FILE' | 'AUDIO' | string;
   mime_type: string | null;
   file_size: string | number | null;
   file_name: string | null;
@@ -83,6 +85,12 @@ type MessagePostResponse = {
 const POLL_INTERVAL_MS = 5_000;
 const MAX_MESSAGE_ATTACHMENTS = 4;
 const MAX_MESSAGE_MEDIA_SIZE = 15 * 1024 * 1024;
+const MAX_VOICE_NOTE_SECONDS = 120;
+const VOICE_NOTE_FORMATS: Record<string, { extension: string }> = {
+  'audio/webm': { extension: 'weba' },
+  'audio/ogg': { extension: 'oga' },
+  'audio/mp4': { extension: 'm4a' },
+};
 
 const MIME_BY_EXTENSION: Record<string, string> = {
   jpg: 'image/jpeg',
@@ -93,6 +101,9 @@ const MIME_BY_EXTENSION: Record<string, string> = {
   mp4: 'video/mp4',
   webm: 'video/webm',
   mov: 'video/quicktime',
+  weba: 'audio/webm',
+  oga: 'audio/ogg',
+  m4a: 'audio/mp4',
   pdf: 'application/pdf',
   txt: 'text/plain',
   csv: 'text/csv',
@@ -216,6 +227,25 @@ function MessageAttachment({ media }: { media: MessageMediaItem }) {
   const mimeType = media.mime_type || undefined;
   const size = formatFileSize(media.file_size);
 
+  if (mediaType === 'AUDIO') {
+    return (
+      <div style={{ marginTop: 8, width: 'min(100%, 360px)' }}>
+        <audio
+          controls
+          preload="metadata"
+          aria-label={`Voice note from ${fileName}`}
+          style={{ display: 'block', width: '100%', maxWidth: 360 }}
+        >
+          <source src={media.media_url} type={mimeType} />
+          Your browser does not support this audio format.
+        </audio>
+        <small style={{ display: 'block', fontSize: 11, marginTop: 4, opacity: 0.8 }}>
+          Voice note{size ? ` · ${size}` : ''}
+        </small>
+      </div>
+    );
+  }
+
   if (mediaType === 'IMAGE' || mediaType === 'GIF') {
     return (
       <a
@@ -322,10 +352,19 @@ export default function ConversationView({
   const [sending, setSending] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [error, setError] = useState('');
+  const [isRecording, setIsRecording] = useState(false);
+  const [requestingMicrophone, setRequestingMicrophone] = useState(false);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
   const bottomRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const previewUrlsRef = useRef<Set<string>>(new Set());
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const recordingStreamRef = useRef<MediaStream | null>(null);
+  const recordingChunksRef = useRef<Blob[]>([]);
+  const keepRecordingRef = useRef(false);
+  const recordingStartedAtRef = useRef(0);
   const isNearBottom = useRef(true);
+
 
   const markAsRead = useCallback(async (readThroughMessageId: string | null) => {
     try {
@@ -411,12 +450,190 @@ export default function ConversationView({
 
   useEffect(() => {
     return () => {
+      keepRecordingRef.current = false;
+      const recorder = recorderRef.current;
+      if (recorder) {
+        recorder.ondataavailable = null;
+        recorder.onstop = null;
+        recorder.onerror = null;
+        if (recorder.state !== 'inactive') recorder.stop();
+      }
+      recordingStreamRef.current?.getTracks().forEach((track) => track.stop());
+      recordingStreamRef.current = null;
+      recorderRef.current = null;
       for (const url of previewUrlsRef.current) {
         URL.revokeObjectURL(url);
       }
       previewUrlsRef.current.clear();
     };
   }, []);
+
+  const stopVoiceRecording = useCallback(() => {
+    const recorder = recorderRef.current;
+    if (recorder && recorder.state !== 'inactive') {
+      recorder.stop();
+    } else {
+      recordingStreamRef.current?.getTracks().forEach((track) => track.stop());
+      recordingStreamRef.current = null;
+      setIsRecording(false);
+    }
+  }, []);
+
+  function discardVoiceRecording() {
+    keepRecordingRef.current = false;
+    recordingChunksRef.current = [];
+    stopVoiceRecording();
+    setRecordingSeconds(0);
+  }
+
+  async function startVoiceRecording() {
+    if (!participant.can_send || sending || requestingMicrophone || isRecording) return;
+    if (pendingFiles.length >= MAX_MESSAGE_ATTACHMENTS) {
+      setError(`A message can contain at most ${MAX_MESSAGE_ATTACHMENTS} attachments.`);
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      setError('Voice notes need a browser that supports microphone recording on a secure connection (HTTPS).');
+      return;
+    }
+
+    setRequestingMicrophone(true);
+    setError('');
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+
+      const preferredMimeTypes = [
+        'audio/webm;codecs=opus',
+        'audio/ogg;codecs=opus',
+        'audio/mp4',
+      ];
+      const supportedMimeType = preferredMimeTypes.find((type) => MediaRecorder.isTypeSupported(type));
+      if (!supportedMimeType) {
+        stream.getTracks().forEach((track) => track.stop());
+        throw new Error('This browser does not support a voice-note audio format HavenSocial can play yet.');
+      }
+
+      const recorder = new MediaRecorder(stream, {
+        mimeType: supportedMimeType,
+        audioBitsPerSecond: 64_000,
+      });
+      const normalizedMimeType = recorder.mimeType.split(';')[0].trim().toLowerCase();
+      if (!VOICE_NOTE_FORMATS[normalizedMimeType]) {
+        stream.getTracks().forEach((track) => track.stop());
+        throw new Error('Your browser selected an unsupported voice-note format.');
+      }
+
+      recordingStreamRef.current = stream;
+      recorderRef.current = recorder;
+      recordingChunksRef.current = [];
+      keepRecordingRef.current = true;
+      recordingStartedAtRef.current = Date.now();
+      setRecordingSeconds(0);
+
+      recorder.ondataavailable = (event: BlobEvent) => {
+        if (event.data.size > 0) recordingChunksRef.current.push(event.data);
+      };
+
+      recorder.onerror = () => {
+        keepRecordingRef.current = false;
+        recordingChunksRef.current = [];
+        recordingStreamRef.current?.getTracks().forEach((track) => track.stop());
+        recordingStreamRef.current = null;
+        recorderRef.current = null;
+        setIsRecording(false);
+        setError('The voice note recording was interrupted. Please try again.');
+      };
+
+      recorder.onstop = () => {
+        const chunks = recordingChunksRef.current;
+        recordingChunksRef.current = [];
+        recordingStreamRef.current?.getTracks().forEach((track) => track.stop());
+        recordingStreamRef.current = null;
+        recorderRef.current = null;
+        setIsRecording(false);
+
+        if (!keepRecordingRef.current) {
+          keepRecordingRef.current = false;
+          return;
+        }
+        keepRecordingRef.current = false;
+
+        const blob = new Blob(chunks, { type: normalizedMimeType });
+        if (blob.size < 1) {
+          setError('No audio was captured. Please check your microphone and try again.');
+          return;
+        }
+        if (blob.size > MAX_MESSAGE_MEDIA_SIZE) {
+          setError('This voice note is larger than the 15 MB message attachment limit.');
+          return;
+        }
+
+        const extension = VOICE_NOTE_FORMATS[normalizedMimeType].extension;
+        const file = new File([blob], `voice-note-${Date.now()}.${extension}`, {
+          type: normalizedMimeType,
+        });
+        const previewUrl = URL.createObjectURL(blob);
+        previewUrlsRef.current.add(previewUrl);
+
+        // The microphone button reserves an attachment slot and the paperclip is
+        // disabled while recording, so the pending list cannot exceed its limit here.
+        setPendingFiles((current) => [
+          ...current,
+          {
+            id: getUiId(),
+            file,
+            mimeType: normalizedMimeType,
+            previewUrl,
+            progress: 0,
+            status: 'ready',
+          },
+        ]);
+        setRecordingSeconds(0);
+      };
+
+      recorder.start(250);
+      setIsRecording(true);
+    } catch (caught) {
+      const errorName = caught instanceof Error ? caught.name : '';
+      const message = errorName === 'NotAllowedError' || errorName === 'PermissionDeniedError'
+        ? 'Microphone access was denied. Allow microphone access in your browser settings and try again.'
+        : errorName === 'NotFoundError'
+          ? 'No microphone was found on this device.'
+          : caught instanceof Error
+            ? caught.message
+            : 'HavenSocial could not start a voice note.';
+      recordingStreamRef.current?.getTracks().forEach((track) => track.stop());
+      recordingStreamRef.current = null;
+      recorderRef.current = null;
+      keepRecordingRef.current = false;
+      setError(message);
+    } finally {
+      setRequestingMicrophone(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!isRecording) return;
+    const intervalId = window.setInterval(() => {
+      const elapsed = Math.floor((Date.now() - recordingStartedAtRef.current) / 1000);
+      setRecordingSeconds(elapsed);
+      if (elapsed >= MAX_VOICE_NOTE_SECONDS) stopVoiceRecording();
+    }, 1000);
+    return () => window.clearInterval(intervalId);
+  }, [isRecording, stopVoiceRecording]);
+
+  function formatRecordingTime(seconds: number) {
+    const minutes = Math.floor(seconds / 60).toString().padStart(2, '0');
+    const remainder = (seconds % 60).toString().padStart(2, '0');
+    return `${minutes}:${remainder}`;
+  }
 
   function updatePendingFile(id: string, update: Partial<PendingAttachment>) {
     setPendingFiles((current) => current.map((item) => (
@@ -454,7 +671,7 @@ export default function ConversationView({
         continue;
       }
 
-      const previewUrl = mimeType.startsWith('image/')
+      const previewUrl = mimeType.startsWith('image/') || mimeType.startsWith('audio/')
         ? URL.createObjectURL(file)
         : null;
       if (previewUrl) previewUrlsRef.current.add(previewUrl);
@@ -531,7 +748,7 @@ export default function ConversationView({
   async function sendMessage(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const trimmed = content.trim();
-    if ((!trimmed && pendingFiles.length === 0) || sending || !participant.can_send) return;
+    if ((!trimmed && pendingFiles.length === 0) || sending || isRecording || requestingMicrophone || !participant.can_send) return;
 
     setSending(true);
     setError('');
@@ -636,7 +853,7 @@ export default function ConversationView({
     }
   }
 
-  const canSubmit = participant.can_send && !sending && (Boolean(content.trim()) || pendingFiles.length > 0);
+  const canSubmit = participant.can_send && !sending && !isRecording && !requestingMicrophone && (Boolean(content.trim()) || pendingFiles.length > 0);
 
   return (
     <section
@@ -861,19 +1078,29 @@ export default function ConversationView({
                   <X size={14} aria-hidden="true" />
                 </button>
 
-                {item.previewUrl ? (
+                {item.previewUrl && item.mimeType.startsWith('image/') ? (
                   <img
                     src={item.previewUrl}
                     alt=""
                     style={{ width: '100%', height: 76, objectFit: 'cover', borderRadius: 6 }}
                   />
+                ) : item.previewUrl && item.mimeType.startsWith('audio/') ? (
+                  <audio
+                    controls
+                    preload="metadata"
+                    src={item.previewUrl}
+                    aria-label="Preview voice note"
+                    style={{ display: 'block', width: '100%', marginTop: 16, marginBottom: 16 }}
+                  />
                 ) : (
                   <div style={{ height: 76, display: 'grid', placeItems: 'center' }}>
-                    {item.mimeType.startsWith('video/')
-                      ? <Video size={28} aria-hidden="true" />
-                      : item.mimeType.startsWith('image/')
-                        ? <ImageIcon size={28} aria-hidden="true" />
-                        : <FileText size={28} aria-hidden="true" />}
+                    {item.mimeType.startsWith('audio/')
+                      ? <Mic size={28} aria-hidden="true" />
+                      : item.mimeType.startsWith('video/')
+                        ? <Video size={28} aria-hidden="true" />
+                        : item.mimeType.startsWith('image/')
+                          ? <ImageIcon size={28} aria-hidden="true" />
+                          : <FileText size={28} aria-hidden="true" />}
                   </div>
                 )}
 
@@ -881,7 +1108,7 @@ export default function ConversationView({
                   title={item.file.name}
                   style={{ display: 'block', fontSize: 12, marginTop: 6, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
                 >
-                  {item.file.name}
+                  {item.mimeType.startsWith('audio/') ? 'Voice note' : item.file.name}
                 </span>
                 <small style={{ display: 'block', opacity: 0.72, fontSize: 11 }}>
                   {formatFileSize(item.file.size)}
@@ -918,7 +1145,7 @@ export default function ConversationView({
             aria-label="Message"
             rows={2}
             maxLength={10000}
-            disabled={!participant.can_send || sending}
+            disabled={!participant.can_send || sending || isRecording || requestingMicrophone}
             style={{
               flex: 1,
               resize: 'vertical',
@@ -947,7 +1174,7 @@ export default function ConversationView({
               type="file"
               accept={FILE_ACCEPT}
               multiple
-              disabled={!participant.can_send || sending || pendingFiles.length >= MAX_MESSAGE_ATTACHMENTS}
+              disabled={!participant.can_send || sending || isRecording || requestingMicrophone || pendingFiles.length >= MAX_MESSAGE_ATTACHMENTS}
               onChange={handleFileSelection}
               aria-label="Choose message attachments"
               style={{ display: 'none' }}
@@ -955,7 +1182,7 @@ export default function ConversationView({
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              disabled={!participant.can_send || sending || pendingFiles.length >= MAX_MESSAGE_ATTACHMENTS}
+              disabled={!participant.can_send || sending || isRecording || requestingMicrophone || pendingFiles.length >= MAX_MESSAGE_ATTACHMENTS}
               aria-label="Attach files"
               title={`Attach files (up to ${MAX_MESSAGE_ATTACHMENTS}, 15 MB each)`}
               style={{
@@ -971,12 +1198,87 @@ export default function ConversationView({
                 color: 'var(--text, #f1f5f9)',
                 border: '1px solid var(--border, #334155)',
                 boxShadow: 'none',
-                opacity: !participant.can_send || sending || pendingFiles.length >= MAX_MESSAGE_ATTACHMENTS ? 0.55 : 1,
-                cursor: !participant.can_send || sending || pendingFiles.length >= MAX_MESSAGE_ATTACHMENTS ? 'not-allowed' : 'pointer',
+                opacity: !participant.can_send || sending || isRecording || requestingMicrophone || pendingFiles.length >= MAX_MESSAGE_ATTACHMENTS ? 0.55 : 1,
+                cursor: !participant.can_send || sending || isRecording || requestingMicrophone || pendingFiles.length >= MAX_MESSAGE_ATTACHMENTS ? 'not-allowed' : 'pointer',
               }}
             >
               <Paperclip aria-hidden="true" size={19} />
             </button>
+
+            {isRecording && (
+              <div
+                role="status"
+                aria-live="off"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  color: '#DC2626',
+                  fontSize: 12,
+                  fontWeight: 700,
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                <span aria-hidden="true" style={{ width: 8, height: 8, borderRadius: 99, background: '#DC2626' }} />
+                {formatRecordingTime(recordingSeconds)} / 02:00
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                if (isRecording) stopVoiceRecording();
+                else void startVoiceRecording();
+              }}
+              disabled={
+                !participant.can_send || sending || requestingMicrophone ||
+                (!isRecording && pendingFiles.length >= MAX_MESSAGE_ATTACHMENTS)
+              }
+              aria-label={isRecording ? 'Finish voice note recording' : 'Record voice note'}
+              title={isRecording ? 'Stop recording' : requestingMicrophone ? 'Requesting microphone access…' : 'Record a voice note'}
+              style={{
+                width: 46,
+                minWidth: 46,
+                height: 46,
+                minHeight: 46,
+                padding: 0,
+                display: 'grid',
+                placeItems: 'center',
+                borderRadius: 12,
+                background: isRecording ? '#FEE2E2' : 'var(--surface-secondary, #1e293b)',
+                color: isRecording ? '#B91C1C' : 'var(--text, #f1f5f9)',
+                border: `1px solid ${isRecording ? '#FCA5A5' : 'var(--border, #334155)'}`,
+                boxShadow: 'none',
+                opacity: !participant.can_send || sending || requestingMicrophone || (!isRecording && pendingFiles.length >= MAX_MESSAGE_ATTACHMENTS) ? 0.55 : 1,
+              }}
+            >
+              {isRecording ? <Square size={17} aria-hidden="true" /> : <Mic size={19} aria-hidden="true" />}
+            </button>
+
+            {isRecording && (
+              <button
+                type="button"
+                onClick={discardVoiceRecording}
+                aria-label="Discard voice note recording"
+                title="Discard recording"
+                style={{
+                  width: 38,
+                  minWidth: 38,
+                  height: 38,
+                  minHeight: 38,
+                  padding: 0,
+                  display: 'grid',
+                  placeItems: 'center',
+                  borderRadius: 10,
+                  background: 'var(--surface-secondary, #1e293b)',
+                  color: 'var(--text, #f1f5f9)',
+                  border: '1px solid var(--border, #334155)',
+                  boxShadow: 'none',
+                }}
+              >
+                <X size={16} aria-hidden="true" />
+              </button>
+            )}
 
             <button
               type="submit"
@@ -1006,7 +1308,7 @@ export default function ConversationView({
         </div>
 
         <small style={{ color: 'var(--text-muted, #94a3b8)', fontSize: 11 }}>
-          Up to {MAX_MESSAGE_ATTACHMENTS} files per message · 15 MB maximum per file. Images, videos, GIFs, PDF, text, Word, Excel and PowerPoint files are supported.
+          Up to {MAX_MESSAGE_ATTACHMENTS} attachments per message · 15 MB maximum each. Images, videos, GIFs, voice notes, PDF, text, Word, Excel and PowerPoint files are supported. Voice notes can be up to 2 minutes.
         </small>
       </form>
 

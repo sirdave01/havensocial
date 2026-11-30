@@ -32,7 +32,7 @@ function normalizeId(value) {
 
 const MAX_MESSAGE_ATTACHMENTS = 4;
 const MAX_MESSAGE_MEDIA_SIZE = 15 * 1024 * 1024;
-const ALLOWED_MESSAGE_MEDIA_TYPES = new Set(['IMAGE', 'VIDEO', 'GIF', 'FILE']);
+const ALLOWED_MESSAGE_MEDIA_TYPES = new Set(['IMAGE', 'VIDEO', 'GIF', 'FILE', 'AUDIO']);
 
 function sanitizeMessageFileName(value) {
   const cleaned = String(value ?? '')

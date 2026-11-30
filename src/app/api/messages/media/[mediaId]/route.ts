@@ -149,7 +149,7 @@ export async function GET(request: Request, { params }: RouteContext) {
       media.storage_key,
       fileName,
       mimeType,
-      mediaType as 'IMAGE' | 'VIDEO' | 'GIF' | 'FILE',
+      mediaType as 'IMAGE' | 'VIDEO' | 'GIF' | 'FILE' | 'AUDIO',
     );
 
     return NextResponse.redirect(signedUrl, {

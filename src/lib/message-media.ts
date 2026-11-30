@@ -13,7 +13,7 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { fromWebToken } from '@aws-sdk/credential-providers';
 import { getVercelOidcToken } from '@vercel/oidc';
 
-export type MessageMediaType = 'IMAGE' | 'VIDEO' | 'GIF' | 'FILE';
+export type MessageMediaType = 'IMAGE' | 'VIDEO' | 'GIF' | 'FILE' | 'AUDIO';
 
 type AllowedMessageType = {
   extension: string;
@@ -28,6 +28,10 @@ const ALLOWED_MESSAGE_TYPES: Record<string, AllowedMessageType> = {
   'video/mp4': { extension: 'mp4', mediaType: 'VIDEO' },
   'video/webm': { extension: 'webm', mediaType: 'VIDEO' },
   'video/quicktime': { extension: 'mov', mediaType: 'VIDEO' },
+  // Distinct extensions avoid colliding with video/webm and preserve MIME validation.
+  'audio/webm': { extension: 'weba', mediaType: 'AUDIO' },
+  'audio/ogg': { extension: 'oga', mediaType: 'AUDIO' },
+  'audio/mp4': { extension: 'm4a', mediaType: 'AUDIO' },
   'application/pdf': { extension: 'pdf', mediaType: 'FILE' },
   'text/plain': { extension: 'txt', mediaType: 'FILE' },
   'text/csv': { extension: 'csv', mediaType: 'FILE' },
@@ -217,6 +221,9 @@ function hasExpectedSignature(bytes: Uint8Array, contentType: string) {
     case 'video/mp4':
     case 'video/quicktime': return ascii(4, 4) === 'ftyp';
     case 'video/webm': return startsWith(0x1a, 0x45, 0xdf, 0xa3);
+    case 'audio/webm': return startsWith(0x1a, 0x45, 0xdf, 0xa3);
+    case 'audio/ogg': return ascii(0, 4) === 'OggS';
+    case 'audio/mp4': return ascii(4, 4) === 'ftyp';
     case 'application/pdf': return ascii(0, 5) === '%PDF-';
     case 'application/msword':
     case 'application/vnd.ms-excel':
@@ -440,7 +447,6 @@ export async function createMessageMediaReadUrl(
     Key: key,
     ResponseContentType: mimeType,
     ResponseContentDisposition: `${disposition}; filename*=UTF-8''${encodeURIComponent(safeName)}`,
-    ResponseCacheControl: 'private, no-store, max-age=0',
   });
 
   return getSignedUrl(getS3Client(), command, {
