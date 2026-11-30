@@ -2,14 +2,17 @@
 
 import Link from 'next/link';
 import {
+  ChevronDown,
   FileText,
   Image as ImageIcon,
   Mic,
   Pause,
   Paperclip,
   Play,
+  Reply,
   Send,
   Square,
+  Trash2,
   Video,
   X,
 } from 'lucide-react';
@@ -20,6 +23,7 @@ import {
   useState,
   type ChangeEvent,
   type FormEvent,
+  type TouchEvent as ReactTouchEvent,
 } from 'react';
 
 import IdentityAvatar from './IdentityAvatar';
@@ -33,6 +37,19 @@ type MessageMediaItem = {
   file_size: string | number | null;
   file_name: string | null;
   created_at?: string | Date;
+};
+
+type MessageReaction = {
+  emoji: string;
+  count: number;
+  reacted_by_me: boolean;
+};
+
+type MessageReplyPreview = {
+  message_id: string;
+  content: string | null;
+  is_deleted: boolean;
+  sender_name: string;
 };
 
 type MessageItem = {
@@ -50,6 +67,8 @@ type MessageItem = {
   created_at: string | Date;
   updated_at: string | Date;
   media?: MessageMediaItem[];
+  reactions?: MessageReaction[];
+  reply_to?: MessageReplyPreview | null;
 };
 
 type OtherParticipant = {
@@ -85,6 +104,7 @@ type MessagePostResponse = {
 };
 
 const POLL_INTERVAL_MS = 5_000;
+const QUICK_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏'] as const;
 const MAX_MESSAGE_ATTACHMENTS = 4;
 const MAX_MESSAGE_MEDIA_SIZE = 15 * 1024 * 1024;
 const MAX_VOICE_NOTE_SECONDS = 120;
@@ -486,8 +506,15 @@ export default function ConversationView({
   const [isRecordingPaused, setIsRecordingPaused] = useState(false);
   const [requestingMicrophone, setRequestingMicrophone] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const [replyingTo, setReplyingTo] = useState<MessageItem | null>(null);
+  const [selectedMessageId, setSelectedMessageId] = useState<string | null>(null);
+  const [openMessageMenuId, setOpenMessageMenuId] = useState<string | null>(null);
+  const [reactionBusyMessageId, setReactionBusyMessageId] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
+  const messageInputRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const touchStartRef = useRef<{ x: number; y: number; messageId: string } | null>(null);
+  const ignoreClickAfterSwipeRef = useRef(false);
   const previewUrlsRef = useRef<Set<string>>(new Set());
   const recorderRef = useRef<MediaRecorder | null>(null);
   const recordingStreamRef = useRef<MediaStream | null>(null);
@@ -521,6 +548,96 @@ export default function ConversationView({
 
     return false;
   }, [conversationId]);
+
+  function beginReply(message: MessageItem) {
+    if (message.is_deleted || !participant.can_send) return;
+    setReplyingTo(message);
+    setSelectedMessageId(null);
+    setOpenMessageMenuId(null);
+    window.setTimeout(() => messageInputRef.current?.focus(), 0);
+  }
+
+  function handleMessageTouchStart(message: MessageItem, event: ReactTouchEvent<HTMLDivElement>) {
+    const target = event.target as HTMLElement;
+    if (target.closest('button, a, input, textarea, audio, video, select')) return;
+    const touch = event.touches[0];
+    if (!touch || message.is_deleted) return;
+    touchStartRef.current = { x: touch.clientX, y: touch.clientY, messageId: message.message_id };
+  }
+
+  function handleMessageTouchEnd(message: MessageItem, event: ReactTouchEvent<HTMLDivElement>) {
+    const start = touchStartRef.current;
+    touchStartRef.current = null;
+    const touch = event.changedTouches[0];
+    if (!start || !touch || start.messageId !== message.message_id) return;
+    const deltaX = touch.clientX - start.x;
+    const deltaY = Math.abs(touch.clientY - start.y);
+    if (deltaX > 55 && deltaX > deltaY * 1.25) {
+      ignoreClickAfterSwipeRef.current = true;
+      window.setTimeout(() => { ignoreClickAfterSwipeRef.current = false; }, 500);
+      beginReply(message);
+    }
+  }
+
+  async function toggleReaction(message: MessageItem, emoji: string) {
+    if (message.is_deleted || reactionBusyMessageId) return;
+    setReactionBusyMessageId(message.message_id);
+    setError('');
+    try {
+      const response = await fetch(
+        `/api/messages/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(message.message_id)}/reactions`,
+        {
+          method: 'POST',
+          credentials: 'same-origin',
+          cache: 'no-store',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ emoji }),
+        },
+      );
+      const payload = await readJson<{ reactions?: MessageReaction[]; message?: string }>(response);
+      if (!response.ok || !Array.isArray(payload?.reactions)) {
+        throw new Error(payload?.message || 'Your reaction could not be saved.');
+      }
+      setMessages((current) => current.map((item) => (
+        item.message_id === message.message_id ? { ...item, reactions: payload.reactions } : item
+      )));
+      setSelectedMessageId(null);
+      setOpenMessageMenuId(null);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Your reaction could not be saved.');
+    } finally {
+      setReactionBusyMessageId(null);
+    }
+  }
+
+  async function deleteMessage(message: MessageItem) {
+    if (String(message.sender_id) !== String(viewerId)) return;
+    const confirmed = window.confirm('Delete this message for everyone in this conversation?');
+    if (!confirmed) return;
+    setError('');
+    try {
+      const response = await fetch(
+        `/api/messages/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(message.message_id)}`,
+        { method: 'DELETE', credentials: 'same-origin', cache: 'no-store' },
+      );
+      const payload = await readJson<{ message?: string }>(response);
+      if (!response.ok) throw new Error(payload?.message || 'This message could not be deleted.');
+      setMessages((current) => current.map((item) => (
+        item.message_id === message.message_id
+          ? { ...item, content: null, is_deleted: true, media: [], reactions: [] }
+          : item
+      )));
+      setSelectedMessageId(null);
+      setOpenMessageMenuId(null);
+      window.dispatchEvent(new Event('havensocial:messages-updated'));
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'This message could not be deleted.');
+    }
+  }
+
+  function scrollToMessage(messageId: string) {
+    document.getElementById(`message-${messageId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
 
   const refreshMessages = useCallback(async () => {
     if (document.visibilityState === 'hidden') return;
@@ -956,7 +1073,7 @@ export default function ConversationView({
           credentials: 'same-origin',
           cache: 'no-store',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ content: trimmed, attachments }),
+          body: JSON.stringify({ content: trimmed, attachments, replyToMessageId: replyingTo?.message_id ?? null }),
         },
       );
       const payload = await readJson<MessagePostResponse>(response);
@@ -978,6 +1095,7 @@ export default function ConversationView({
           : [...current, sentMessage]
       ));
       setContent('');
+      setReplyingTo(null);
       clearPendingFiles();
       window.dispatchEvent(new Event('havensocial:messages-updated'));
     } catch (caught) {
@@ -1026,7 +1144,8 @@ export default function ConversationView({
     }
   }
 
-  const canSubmit = participant.can_send && !sending && !isRecording && !requestingMicrophone && (Boolean(content.trim()) || pendingFiles.length > 0);
+  const hasDraft = Boolean(content.trim()) || pendingFiles.length > 0;
+  const canSubmit = participant.can_send && !sending && !isRecording && !requestingMicrophone && hasDraft;
 
   return (
     <section
@@ -1126,22 +1245,64 @@ export default function ConversationView({
           const containsVoiceNote = visibleMedia.some(
             (media) => String(media.media_type).toUpperCase() === 'AUDIO',
           );
+          const isSelected = selectedMessageId === message.message_id;
+          const menuIsOpen = openMessageMenuId === message.message_id;
+          const messageReactions = message.is_deleted ? [] : (message.reactions || []);
+
+          const quickReactionButtons = (
+            <div className="quick-reactions" aria-label="React to message">
+              {QUICK_REACTIONS.map((emoji) => (
+                <button
+                  key={emoji}
+                  type="button"
+                  onClick={(event) => { event.stopPropagation(); void toggleReaction(message, emoji); }}
+                  disabled={reactionBusyMessageId === message.message_id}
+                  aria-label={`React ${emoji}`}
+                  title={`React ${emoji}`}
+                >
+                  {emoji}
+                </button>
+              ))}
+            </div>
+          );
+
+          const messageActionButtons = (
+            <div className="message-action-buttons">
+              <button type="button" onClick={(event) => { event.stopPropagation(); beginReply(message); }}>
+                <Reply size={15} aria-hidden="true" /> Reply
+              </button>
+              {own && (
+                <button type="button" className="delete-action" onClick={(event) => { event.stopPropagation(); void deleteMessage(message); }}>
+                  <Trash2 size={15} aria-hidden="true" /> Delete
+                </button>
+              )}
+            </div>
+          );
 
           return (
             <div
               key={message.message_id}
-              style={{
-                display: 'flex',
-                justifyContent: own ? 'flex-end' : 'flex-start',
+              id={`message-${message.message_id}`}
+              className={`message-row ${own ? 'message-row-own' : 'message-row-other'}`}
+              onClick={(event) => {
+                if (ignoreClickAfterSwipeRef.current) { ignoreClickAfterSwipeRef.current = false; return; }
+                const target = event.target as HTMLElement;
+                if (target.closest('button, a, input, textarea, audio, video, select')) return;
+                setSelectedMessageId((current) => current === message.message_id ? null : message.message_id);
+                setOpenMessageMenuId(null);
               }}
+              onTouchStart={(event) => handleMessageTouchStart(message, event)}
+              onTouchEnd={(event) => handleMessageTouchEnd(message, event)}
             >
               <div
+                className="message-bubble"
                 style={{
                   maxWidth: containsVoiceNote ? 'min(94%, 420px)' : 'min(82%, 560px)',
                   width: containsVoiceNote ? 'min(100%, 380px)' : undefined,
                   minWidth: 0,
                   boxSizing: 'border-box',
                   padding: '10px 13px',
+                  paddingRight: message.is_deleted ? 13 : 38,
                   borderRadius: 16,
                   background: bubbleBackground,
                   color: '#FFFFFF',
@@ -1150,53 +1311,88 @@ export default function ConversationView({
                   boxShadow: '0 2px 8px rgba(0,0,0,0.16)',
                 }}
               >
-                {!own && (
-                  <strong
-                    style={{
-                      display: 'block',
-                      fontSize: 12,
-                      marginBottom: 4,
-                      color: '#FFFFFF',
+                {!message.is_deleted && (
+                  <button
+                    type="button"
+                    className="desktop-actions-trigger"
+                    aria-label="Message options"
+                    aria-expanded={menuIsOpen}
+                    title="Message options"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      setOpenMessageMenuId((current) => current === message.message_id ? null : message.message_id);
                     }}
                   >
+                    <ChevronDown size={17} aria-hidden="true" />
+                  </button>
+                )}
+
+                {!own && (
+                  <strong style={{ display: 'block', fontSize: 12, marginBottom: 4, color: '#FFFFFF' }}>
                     {message.sender_name}
                   </strong>
                 )}
 
+                {!message.is_deleted && message.reply_to_message_id && (
+                  <button
+                    type="button"
+                    className="reply-quote"
+                    onClick={(event) => { event.stopPropagation(); scrollToMessage(message.reply_to_message_id!); }}
+                  >
+                    <strong>{message.reply_to?.sender_name || 'Reply'}</strong>
+                    <span>{message.reply_to?.is_deleted ? 'This message was deleted.' : (message.reply_to?.content || 'Attachment')}</span>
+                  </button>
+                )}
+
                 {message.is_deleted ? (
-                  <p style={{ margin: 0, color: '#FFFFFF', fontStyle: 'italic' }}>
-                    This message was deleted.
-                  </p>
+                  <p style={{ margin: 0, color: '#FFFFFF', fontStyle: 'italic' }}>This message was deleted.</p>
                 ) : (
                   <>
                     {message.content?.trim() ? (
-                      <p style={{ margin: 0, whiteSpace: 'pre-wrap', color: '#FFFFFF' }}>
-                        {message.content}
-                      </p>
+                      <p style={{ margin: 0, whiteSpace: 'pre-wrap', color: '#FFFFFF' }}>{message.content}</p>
                     ) : null}
-
                     {visibleMedia.length > 0 && (
                       <div style={{ display: 'grid', gap: 8 }}>
-                        {visibleMedia.map((media) => (
-                          <MessageAttachment key={media.media_id} media={media} />
-                        ))}
+                        {visibleMedia.map((media) => <MessageAttachment key={media.media_id} media={media} />)}
                       </div>
                     )}
                   </>
                 )}
 
-                <small
-                  style={{
-                    display: 'block',
-                    textAlign: 'right',
-                    color: 'rgba(255,255,255,0.78)',
-                    marginTop: 5,
-                  }}
-                >
-                  {formatMessageTime(message.created_at)}
-                  {message.is_edited ? ' · edited' : ''}
+                <small style={{ display: 'block', textAlign: 'right', color: 'rgba(255,255,255,0.78)', marginTop: 5 }}>
+                  {formatMessageTime(message.created_at)}{message.is_edited ? ' · edited' : ''}
                 </small>
+
+                {messageReactions.length > 0 && (
+                  <div className="reaction-summary" aria-label="Message reactions">
+                    {messageReactions.map((reaction) => (
+                      <button
+                        key={reaction.emoji}
+                        type="button"
+                        className={reaction.reacted_by_me ? 'reaction-chip reaction-chip-active' : 'reaction-chip'}
+                        onClick={(event) => { event.stopPropagation(); void toggleReaction(message, reaction.emoji); }}
+                        title={`${reaction.count} reaction${reaction.count === 1 ? '' : 's'}`}
+                      >
+                        <span>{reaction.emoji}</span><small>{reaction.count}</small>
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {menuIsOpen && !message.is_deleted && (
+                  <div className="desktop-message-menu" onClick={(event) => event.stopPropagation()}>
+                    {quickReactionButtons}
+                    {messageActionButtons}
+                  </div>
+                )}
               </div>
+
+              {isSelected && !message.is_deleted && (
+                <div className="mobile-message-actions" onClick={(event) => event.stopPropagation()}>
+                  {quickReactionButtons}
+                  {messageActionButtons}
+                </div>
+              )}
             </div>
           );
         })}
@@ -1368,6 +1564,17 @@ export default function ConversationView({
           </section>
         ) : (
           <>
+            {replyingTo && (
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, padding: '9px 11px', borderRadius: 10, borderLeft: '3px solid #60A5FA', background: 'var(--surface-secondary, rgba(148,163,184,.1))' }}>
+                <div style={{ minWidth: 0 }}>
+                  <strong style={{ display: 'block', fontSize: 12 }}>Replying to {replyingTo.sender_name}</strong>
+                  <small style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', opacity: .78 }}>
+                    {replyingTo.content?.trim() || (replyingTo.media?.some((media) => media.media_type === 'AUDIO') ? 'Voice note' : 'Attachment')}
+                  </small>
+                </div>
+                <button type="button" onClick={() => setReplyingTo(null)} aria-label="Cancel reply" style={{ border: 0, background: 'transparent', color: 'inherit', padding: 6 }}><X size={17} /></button>
+              </div>
+            )}
             {pendingFiles.length > 0 && (
               <div
                 aria-label="Attachments selected for this message"
@@ -1472,30 +1679,32 @@ export default function ConversationView({
             )}
 
             <div style={{ display: 'flex', alignItems: 'flex-end', gap: 10 }}>
-              <textarea
-                value={content}
-                onChange={(event) => setContent(event.target.value)}
-                placeholder={participant.can_send ? 'Write a message…' : 'Messaging unavailable'}
-                aria-label="Message"
-                rows={2}
-                maxLength={10000}
-                disabled={!participant.can_send || sending || requestingMicrophone}
-                style={{
-                  flex: 1,
-                  resize: 'vertical',
-                  minWidth: 0,
-                  minHeight: 52,
-                  maxHeight: 180,
-                  padding: 12,
-                  borderRadius: 12,
-                  border: '1px solid var(--border, #334155)',
-                  background: 'var(--bg, #0a0f1c)',
-                  color: 'var(--text, #f1f5f9)',
-                  font: 'inherit',
-                }}
-              />
-
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+              <div style={{ position: 'relative', flex: 1, minWidth: 0 }}>
+                <textarea
+                  ref={messageInputRef}
+                  value={content}
+                  onChange={(event) => setContent(event.target.value)}
+                  placeholder={participant.can_send ? 'Write a message…' : 'Messaging unavailable'}
+                  aria-label="Message"
+                  rows={2}
+                  maxLength={10000}
+                  disabled={!participant.can_send || sending || requestingMicrophone}
+                  style={{
+                    display: 'block',
+                    width: '100%',
+                    boxSizing: 'border-box',
+                    resize: 'vertical',
+                    minWidth: 0,
+                    minHeight: 52,
+                    maxHeight: 180,
+                    padding: '12px 12px 12px 48px',
+                    borderRadius: 12,
+                    border: '1px solid var(--border, #334155)',
+                    background: 'var(--bg, #0a0f1c)',
+                    color: 'var(--text, #f1f5f9)',
+                    font: 'inherit',
+                  }}
+                />
                 <input
                   ref={fileInputRef}
                   type="file"
@@ -1513,14 +1722,18 @@ export default function ConversationView({
                   aria-label="Attach files"
                   title={`Attach files (up to ${MAX_MESSAGE_ATTACHMENTS}, 15 MB each)`}
                   style={{
-                    width: 46,
-                    minWidth: 46,
-                    height: 46,
-                    minHeight: 46,
+                    position: 'absolute',
+                    left: 7,
+                    bottom: 7,
+                    zIndex: 1,
+                    width: 36,
+                    minWidth: 36,
+                    height: 36,
+                    minHeight: 36,
                     padding: 0,
                     display: 'grid',
                     placeItems: 'center',
-                    borderRadius: 12,
+                    borderRadius: 9,
                     background: 'var(--surface-secondary, #1e293b)',
                     color: 'var(--text, #f1f5f9)',
                     border: '1px solid var(--border, #334155)',
@@ -1529,8 +1742,9 @@ export default function ConversationView({
                     cursor: !participant.can_send || sending || requestingMicrophone || pendingFiles.length >= MAX_MESSAGE_ATTACHMENTS ? 'not-allowed' : 'pointer',
                   }}
                 >
-                  <Paperclip aria-hidden="true" size={19} />
+                  <Paperclip aria-hidden="true" size={18} />
                 </button>
+              </div>
 
                 <button
                   type="button"
@@ -1557,6 +1771,7 @@ export default function ConversationView({
                   <Mic aria-hidden="true" size={19} />
                 </button>
 
+                {hasDraft && (
                 <button
                   type="submit"
                   disabled={!canSubmit}
@@ -1581,7 +1796,7 @@ export default function ConversationView({
                   <Send aria-hidden="true" size={17} />
                   {sending ? 'Sending…' : 'Send'}
                 </button>
-              </div>
+                )}
             </div>
 
             <small style={{ color: 'var(--text-muted, #94a3b8)', fontSize: 11 }}>
@@ -1596,6 +1811,37 @@ export default function ConversationView({
           {error}
         </p>
       )}
+      <style jsx>{`
+        .message-row { position: relative; display: flex; flex-direction: column; gap: 6px; width: 100%; }
+        .message-row-own { align-items: flex-end; }
+        .message-row-other { align-items: flex-start; }
+        .message-bubble { position: relative; max-width: 100%; }
+        .desktop-actions-trigger { display: none; position: absolute; top: 5px; right: 5px; width: 27px; height: 27px; min-height: 27px; padding: 0; place-items: center; border: 0; border-radius: 50%; background: rgba(15,23,42,.2); color: #fff; box-shadow: none; cursor: pointer; }
+        .quick-reactions { display: flex; align-items: center; justify-content: space-between; gap: 3px; padding: 5px 7px; border-radius: 999px; background: var(--surface-secondary, #1e293b); }
+        .quick-reactions button { min-width: 31px; width: 31px; height: 31px; min-height: 31px; padding: 0; display: grid; place-items: center; border: 0; border-radius: 50%; background: transparent; font-size: 18px; box-shadow: none; }
+        .message-action-buttons { display: flex; align-items: center; gap: 7px; }
+        .message-action-buttons button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 34px; padding: 0 10px; border: 1px solid var(--border, #475569); border-radius: 9px; background: var(--bg, #0a0f1c); color: var(--text, #f1f5f9); font-size: 12px; box-shadow: none; }
+        .message-action-buttons .delete-action { color: #ef4444; }
+        .mobile-message-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; max-width: min(94vw, 420px); padding: 6px; border: 1px solid var(--border, #334155); border-radius: 14px; background: var(--surface-secondary, #1e293b); box-shadow: 0 8px 20px rgba(0,0,0,.15); }
+        .mobile-message-actions .quick-reactions { flex: 1 1 100%; }
+        .desktop-message-menu { position: absolute; z-index: 20; top: 34px; right: 5px; width: min(260px, 82vw); padding: 8px; display: grid; gap: 8px; border: 1px solid var(--border, #475569); border-radius: 13px; background: var(--surface, #111827); color: var(--text, #f1f5f9); box-shadow: 0 12px 32px rgba(0,0,0,.28); }
+        .reaction-summary { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px; }
+        .reaction-chip { display: inline-flex; align-items: center; gap: 4px; min-height: 25px; padding: 1px 7px; border: 1px solid rgba(255,255,255,.3); border-radius: 999px; background: rgba(15,23,42,.22); color: #fff; font-size: 13px; box-shadow: none; }
+        .reaction-chip-active { border-color: #93c5fd; background: rgba(147,197,253,.25); }
+        .reaction-chip small { font-size: 11px; }
+        .reply-quote { width: 100%; margin: 0 0 8px; padding: 7px 9px; display: grid; gap: 2px; text-align: left; border: 0; border-left: 3px solid #93c5fd; border-radius: 7px; background: rgba(15,23,42,.2); color: #fff; box-shadow: none; }
+        .reply-quote strong { font-size: 11px; }
+        .reply-quote span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; opacity: .85; }
+        @media (hover: hover) and (pointer: fine) {
+          .desktop-actions-trigger { display: grid; opacity: .45; }
+          .message-bubble:hover .desktop-actions-trigger, .desktop-actions-trigger:focus-visible { opacity: 1; }
+          .mobile-message-actions { display: none; }
+        }
+        @media (max-width: 699px) {
+          .desktop-actions-trigger, .desktop-message-menu { display: none !important; }
+          .message-bubble { max-width: min(94%, 560px) !important; }
+        }
+      `}</style>
     </section>
   );
 }

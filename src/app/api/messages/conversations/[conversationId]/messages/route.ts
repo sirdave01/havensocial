@@ -137,6 +137,19 @@ export async function POST(
     );
   }
 
+  const replyToMessageId = body.replyToMessageId === undefined || body.replyToMessageId === null || body.replyToMessageId === ''
+    ? null
+    : typeof body.replyToMessageId === 'string'
+      ? body.replyToMessageId
+      : null;
+
+  if (body.replyToMessageId !== undefined && body.replyToMessageId !== null && body.replyToMessageId !== '' && (!replyToMessageId || !isValidBigintId(replyToMessageId))) {
+    return NextResponse.json(
+      { message: 'The message you are replying to is invalid.' },
+      { status: 400, headers: noStore },
+    );
+  }
+
   const rawAttachments = body.attachments === undefined ? [] : body.attachments;
   if (
     !Array.isArray(rawAttachments) ||
@@ -194,6 +207,7 @@ export async function POST(
       user.users_id,
       content,
       attachments,
+      replyToMessageId,
     );
 
     return NextResponse.json(
@@ -230,6 +244,12 @@ export async function POST(
     if (code === 'INVALID_MESSAGE_ATTACHMENTS') {
       return NextResponse.json(
         { message: 'One or more message attachments are invalid.' },
+        { status: 400, headers: noStore },
+      );
+    }
+    if (code === 'INVALID_REPLY_TARGET') {
+      return NextResponse.json(
+        { message: 'The message you are replying to could not be found in this conversation.' },
         { status: 400, headers: noStore },
       );
     }

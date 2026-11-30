@@ -33,6 +33,7 @@ function normalizeId(value) {
 const MAX_MESSAGE_ATTACHMENTS = 4;
 const MAX_MESSAGE_MEDIA_SIZE = 15 * 1024 * 1024;
 const ALLOWED_MESSAGE_MEDIA_TYPES = new Set(['IMAGE', 'VIDEO', 'GIF', 'FILE', 'AUDIO']);
+const ALLOWED_MESSAGE_REACTIONS = new Set(['👍', '❤️', '😂', '😮', '😢', '🙏']);
 
 function sanitizeMessageFileName(value) {
   const cleaned = String(value ?? '')
@@ -600,6 +601,10 @@ export async function getDirectConversationMessages(conversationId, userId, befo
 
   if (messages.length) {
     const messageIds = messages.map((message) => message.message_id);
+    const replyIds = [...new Set(messages
+      .map((message) => message.reply_to_message_id)
+      .filter(Boolean))];
+
     const mediaResult = await db.query(
       `SELECT
          mm.media_id::text AS media_id,
@@ -626,13 +631,69 @@ export async function getDirectConversationMessages(conversationId, userId, befo
       mediaByMessage.set(id, items);
     }
 
+    let replyById = new Map();
+    if (replyIds.length) {
+      const replyResult = await db.query(
+        `SELECT
+           m.message_id::text AS message_id,
+           m.content,
+           m.is_deleted,
+           COALESCE(NULLIF(BTRIM(p.name), ''), 'HavenSocial user') AS sender_name
+         FROM messages m
+         JOIN users u ON u.users_id = m.sender_id
+         LEFT JOIN bhid_profile_cache p ON p.bhid_sub = u.bhid_sub
+         WHERE m.message_id = ANY($1::bigint[])
+           AND m.conversation_id = $2`,
+        [replyIds, conversation.conversation_id],
+      );
+      replyById = new Map(replyResult.rows.map((item) => [String(item.message_id), item]));
+    }
+
+    const reactionsResult = await db.query(
+      `SELECT
+         mr.message_id::text AS message_id,
+         mr.emoji,
+         COUNT(*)::int AS count,
+         BOOL_OR(mr.user_id = $2) AS reacted_by_me
+       FROM message_reactions mr
+       JOIN messages m ON m.message_id = mr.message_id
+       WHERE mr.message_id = ANY($1::bigint[])
+         AND m.conversation_id = $3
+         AND m.is_deleted = FALSE
+       GROUP BY mr.message_id, mr.emoji
+       ORDER BY mr.message_id ASC, COUNT(*) DESC, mr.emoji ASC`,
+      [messageIds, userId, conversation.conversation_id],
+    );
+
+    const reactionsByMessage = new Map();
+    for (const reaction of reactionsResult.rows) {
+      const id = String(reaction.message_id);
+      const items = reactionsByMessage.get(id) || [];
+      items.push({
+        emoji: reaction.emoji,
+        count: Number(reaction.count),
+        reacted_by_me: Boolean(reaction.reacted_by_me),
+      });
+      reactionsByMessage.set(id, items);
+    }
+
     for (const message of messages) {
       message.media = message.is_deleted
         ? []
         : (mediaByMessage.get(String(message.message_id)) || []);
+      message.reply_to = message.reply_to_message_id
+        ? (replyById.get(String(message.reply_to_message_id)) || null)
+        : null;
+      message.reactions = message.is_deleted
+        ? []
+        : (reactionsByMessage.get(String(message.message_id)) || []);
     }
   } else {
-    for (const message of messages) message.media = [];
+    for (const message of messages) {
+      message.media = [];
+      message.reply_to = null;
+      message.reactions = [];
+    }
   }
 
   return { conversation, messages, hasMore };
@@ -674,8 +735,11 @@ export async function getDirectMessageMediaForUser(mediaId, userId) {
 }
 
 
-/** Send a text message, an attachment-only message, or a message with attachments. */
-export async function sendDirectMessage(conversationId, senderId, rawContent, rawAttachments = []) {
+/**
+ * Send a text message, an attachment-only message, or a message with attachments.
+ * @param {string | null} [rawReplyToMessageId=null] Optional message ID being replied to.
+ */
+export async function sendDirectMessage(conversationId, senderId, rawContent, rawAttachments = [], rawReplyToMessageId = null) {
   const safeConversationId = normalizeId(conversationId);
   if (!safeConversationId) throw new Error('INVALID_CONVERSATION');
 
@@ -726,15 +790,33 @@ export async function sendDirectMessage(conversationId, senderId, rawContent, ra
     if (target.recipient_status !== 'ACTIVE') throw new Error('RECIPIENT_UNAVAILABLE');
     recipientId = target.recipient_id;
 
+    let replyToMessageId = null;
+    if (rawReplyToMessageId !== null && rawReplyToMessageId !== undefined && rawReplyToMessageId !== '') {
+      replyToMessageId = normalizeId(rawReplyToMessageId);
+      if (!replyToMessageId) throw new Error('INVALID_REPLY_TARGET');
+
+      const replyTarget = await client.query(
+        `SELECT message_id
+         FROM messages
+         WHERE message_id = $1
+           AND conversation_id = $2
+           AND is_deleted = FALSE
+         LIMIT 1
+         FOR SHARE`,
+        [replyToMessageId, safeConversationId],
+      );
+      if (!replyTarget.rows[0]) throw new Error('INVALID_REPLY_TARGET');
+    }
+
     const inserted = await client.query(
-      `INSERT INTO messages (conversation_id, sender_id, content)
-       VALUES ($1, $2, $3)
+      `INSERT INTO messages (conversation_id, sender_id, content, reply_to_message_id)
+       VALUES ($1, $2, $3, $4)
        RETURNING message_id::text AS message_id,
                  conversation_id::text AS conversation_id,
                  sender_id::text AS sender_id,
                  content, reply_to_message_id::text AS reply_to_message_id,
                  is_edited, is_deleted, created_at, updated_at`,
-      [safeConversationId, senderId, content],
+      [safeConversationId, senderId, content, replyToMessageId],
     );
 
     const messageId = inserted.rows[0].message_id;
@@ -836,10 +918,30 @@ export async function sendDirectMessage(conversationId, senderId, rawContent, ra
       );
     }
 
+    let replyPreview = null;
+    if (replyToMessageId) {
+      const replyResult = await db.query(
+        `SELECT
+           m.message_id::text AS message_id,
+           m.content,
+           m.is_deleted,
+           COALESCE(NULLIF(BTRIM(p.name), ''), 'HavenSocial user') AS sender_name
+         FROM messages m
+         JOIN users u ON u.users_id = m.sender_id
+         LEFT JOIN bhid_profile_cache p ON p.bhid_sub = u.bhid_sub
+         WHERE m.message_id = $1
+         LIMIT 1`,
+        [replyToMessageId],
+      );
+      replyPreview = replyResult.rows[0] ?? null;
+    }
+
     return {
       ...inserted.rows[0],
       ...profile.rows[0],
       media: savedMedia,
+      reply_to: replyPreview,
+      reactions: [],
     };
   } catch (error) {
     try { await client.query('ROLLBACK'); } catch { /* preserve original error */ }
@@ -849,6 +951,157 @@ export async function sendDirectMessage(conversationId, senderId, rawContent, ra
   }
 }
 
+
+/** Toggle the current user's emoji reaction on a message in a direct conversation. */
+export async function toggleDirectMessageReaction(conversationId, messageId, userId, rawEmoji) {
+  const safeConversationId = normalizeId(conversationId);
+  const safeMessageId = normalizeId(messageId);
+  const emoji = String(rawEmoji ?? '');
+  if (!safeConversationId || !safeMessageId) throw new Error('INVALID_MESSAGE');
+  if (!ALLOWED_MESSAGE_REACTIONS.has(emoji)) throw new Error('INVALID_REACTION');
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+
+    const messageResult = await client.query(
+      `SELECT m.message_id
+       FROM messages m
+       JOIN conversations c
+         ON c.conversation_id = m.conversation_id
+        AND c.conversation_type = 'DIRECT'
+       JOIN conversation_participants cp
+         ON cp.conversation_id = c.conversation_id
+        AND cp.user_id = $3
+       WHERE m.message_id = $1
+         AND m.conversation_id = $2
+         AND m.is_deleted = FALSE
+         AND (SELECT COUNT(*) FROM conversation_participants member
+              WHERE member.conversation_id = c.conversation_id) = 2
+       LIMIT 1
+       FOR UPDATE OF m`,
+      [safeMessageId, safeConversationId, userId],
+    );
+    if (!messageResult.rows[0]) throw new Error('MESSAGE_NOT_FOUND');
+
+    // The live production schema uses reaction_id as its primary key and
+    // UNIQUE (message_id, user_id, emoji). It does not have a unique
+    // constraint on (message_id, user_id), so an ON CONFLICT target using
+    // those two columns is invalid (PostgreSQL 42P10).
+    // Locking the parent message above serializes reaction changes for this
+    // message. Delete this user's prior reaction(s), then insert the new one.
+    const currentResult = await client.query(
+      `SELECT EXISTS (
+         SELECT 1
+         FROM message_reactions
+         WHERE message_id = $1
+           AND user_id = $2
+           AND emoji = $3
+       ) AS already_selected`,
+      [safeMessageId, userId, emoji],
+    );
+    const alreadySelected = Boolean(currentResult.rows[0]?.already_selected);
+
+    await client.query(
+      `DELETE FROM message_reactions
+       WHERE message_id = $1 AND user_id = $2`,
+      [safeMessageId, userId],
+    );
+
+    // Tapping the currently selected emoji removes it. Selecting another
+    // emoji replaces the prior reaction, preserving one active emoji/user.
+    if (!alreadySelected) {
+      await client.query(
+        `INSERT INTO message_reactions (message_id, user_id, emoji)
+         VALUES ($1, $2, $3)`,
+        [safeMessageId, userId, emoji],
+      );
+    }
+
+    await client.query('COMMIT');
+  } catch (error) {
+    try { await client.query('ROLLBACK'); } catch { /* preserve original error */ }
+    throw error;
+  } finally {
+    client.release();
+  }
+
+  const result = await db.query(
+    `SELECT
+       emoji,
+       COUNT(*)::int AS count,
+       BOOL_OR(user_id = $2) AS reacted_by_me
+     FROM message_reactions
+     WHERE message_id = $1
+     GROUP BY emoji
+     ORDER BY COUNT(*) DESC, emoji ASC`,
+    [safeMessageId, userId],
+  );
+
+  return result.rows.map((row) => ({
+    emoji: row.emoji,
+    count: Number(row.count),
+    reacted_by_me: Boolean(row.reacted_by_me),
+  }));
+}
+
+/** Soft-delete a direct message for both participants. Only its sender may delete it. */
+export async function deleteDirectMessage(conversationId, messageId, userId) {
+  const safeConversationId = normalizeId(conversationId);
+  const safeMessageId = normalizeId(messageId);
+  if (!safeConversationId || !safeMessageId) throw new Error('INVALID_MESSAGE');
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+
+    const deleted = await client.query(
+      `UPDATE messages m
+       SET is_deleted = TRUE,
+           content = NULL,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE m.message_id = $1
+         AND m.conversation_id = $2
+         AND m.sender_id = $3
+         AND m.is_deleted = FALSE
+         AND EXISTS (
+           SELECT 1
+           FROM conversations c
+           JOIN conversation_participants cp
+             ON cp.conversation_id = c.conversation_id
+            AND cp.user_id = $3
+           WHERE c.conversation_id = m.conversation_id
+             AND c.conversation_type = 'DIRECT'
+             AND (SELECT COUNT(*) FROM conversation_participants member
+                  WHERE member.conversation_id = c.conversation_id) = 2
+         )
+       RETURNING m.message_id::text AS message_id`,
+      [safeMessageId, safeConversationId, userId],
+    );
+
+    if (!deleted.rows[0]) {
+      await client.query('ROLLBACK');
+      return false;
+    }
+
+    await client.query(
+      `DELETE FROM message_reactions WHERE message_id = $1`,
+      [safeMessageId],
+    );
+    await client.query(
+      `UPDATE conversations SET updated_at = CURRENT_TIMESTAMP WHERE conversation_id = $1`,
+      [safeConversationId],
+    );
+
+    await client.query('COMMIT');
+    return true;
+  } catch (error) {
+    try { await client.query('ROLLBACK'); } catch { /* preserve original error */ }
+    throw error;
+  } finally {
+    client.release();
+  }
+}
 
 /**
 
