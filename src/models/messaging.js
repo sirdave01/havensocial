@@ -201,6 +201,11 @@ export async function getDirectConversationInbox(userId, limit = 50) {
        CASE
          WHEN latest.message_id IS NULL THEN 'Start a conversation'
          WHEN latest.is_deleted THEN 'This message was deleted.'
+         WHEN latest_location.expires_at <= CURRENT_TIMESTAMP THEN '📍 Location expired'
+         WHEN latest_location.location_type = 'LIVE' AND latest_location.stopped_at IS NOT NULL
+           THEN '📍 Live location ended'
+         WHEN latest_location.location_type = 'CURRENT' THEN '📍 Shared a location'
+         WHEN latest_location.location_type = 'LIVE' THEN '📍 Live location'
          WHEN latest.is_forwarded AND NULLIF(BTRIM(latest.content), '') IS NOT NULL
            THEN '↪ ' || latest.content
          WHEN NULLIF(BTRIM(latest.content), '') IS NOT NULL THEN latest.content
@@ -222,6 +227,10 @@ export async function getDirectConversationInbox(userId, limit = 50) {
        latest_media.first_file_name AS last_message_file_name,
        latest_media.first_media_url AS last_message_media_url,
        COALESCE(latest_media.media_count, 0)::int AS last_message_media_count,
+       latest_location.location_type AS last_message_location_type,
+       (latest_location.location_type = 'LIVE'
+         AND latest_location.stopped_at IS NULL
+         AND latest_location.expires_at > CURRENT_TIMESTAMP) AS last_message_location_active,
        COALESCE(unread.unread_count, 0)::int AS unread_count
      FROM conversation_participants mine
      JOIN conversations c
@@ -247,6 +256,12 @@ export async function getDirectConversationInbox(userId, limit = 50) {
        ORDER BY m.message_id DESC
        LIMIT 1
      ) latest ON TRUE
+     LEFT JOIN LATERAL (
+       SELECT location_type, expires_at, stopped_at
+       FROM message_locations
+       WHERE message_id = latest.message_id
+       LIMIT 1
+     ) latest_location ON TRUE
      LEFT JOIN LATERAL (
        SELECT
          COUNT(*)::int AS media_count,
@@ -634,6 +649,51 @@ export async function getDirectConversationMessages(conversationId, userId, befo
       replyById = new Map(replyResult.rows.map((item) => [String(item.message_id), item]));
     }
 
+    // Scrub expired location coordinates whenever a participant opens or refreshes
+    // this conversation. The message remains visible, but the precise location does not.
+    await db.query(
+      `UPDATE message_locations
+       SET latitude = NULL,
+           longitude = NULL,
+           accuracy_meters = NULL,
+           stopped_at = COALESCE(stopped_at, expires_at),
+           updated_at = CURRENT_TIMESTAMP
+       WHERE conversation_id = $1
+         AND expires_at <= CURRENT_TIMESTAMP
+         AND (latitude IS NOT NULL OR longitude IS NOT NULL)`,
+      [conversation.conversation_id],
+    );
+
+    // Location is more sensitive than ordinary message metadata. Do not
+    // disclose coordinates or live-share state when either participant has
+    // blocked the other, even though the conversation history remains readable.
+    const locationResult = conversation.can_send
+      ? await db.query(
+          `SELECT
+             location_id::text AS location_id,
+             message_id::text AS message_id,
+             location_type,
+             CASE WHEN expires_at > CURRENT_TIMESTAMP THEN latitude ELSE NULL END AS latitude,
+             CASE WHEN expires_at > CURRENT_TIMESTAMP THEN longitude ELSE NULL END AS longitude,
+             CASE WHEN expires_at > CURRENT_TIMESTAMP THEN accuracy_meters ELSE NULL END AS accuracy_meters,
+             expires_at,
+             stopped_at,
+             updated_at,
+             (location_type = 'LIVE'
+               AND stopped_at IS NULL
+               AND expires_at > CURRENT_TIMESTAMP
+               AND latitude IS NOT NULL
+               AND longitude IS NOT NULL) AS is_active
+           FROM message_locations
+           WHERE message_id = ANY($1::bigint[])
+             AND conversation_id = $2`,
+          [messageIds, conversation.conversation_id],
+        )
+      : { rows: [] };
+    const locationsByMessage = new Map(
+      locationResult.rows.map((item) => [String(item.message_id), item]),
+    );
+
     const reactionsResult = await db.query(
       `SELECT
          mr.message_id::text AS message_id,
@@ -672,12 +732,16 @@ export async function getDirectConversationMessages(conversationId, userId, befo
       message.reactions = message.is_deleted
         ? []
         : (reactionsByMessage.get(String(message.message_id)) || []);
+      message.location = message.is_deleted
+        ? null
+        : (locationsByMessage.get(String(message.message_id)) || null);
     }
   } else {
     for (const message of messages) {
       message.media = [];
       message.reply_to = null;
       message.reactions = [];
+      message.location = null;
     }
   }
 
@@ -737,6 +801,278 @@ export async function getDirectMessageForForward(conversationId, messageId, user
   return message;
 }
 
+
+/**
+ * Create a one-time or live location message in a direct conversation.
+ * @param {string | number} conversationId
+ * @param {string | number} senderId
+ * @param {string} rawType
+ * @param {number} rawLatitude
+ * @param {number} rawLongitude
+ * @param {number | null} rawAccuracy
+ * @param {number} [rawDurationMinutes=15]
+ */
+export async function createDirectMessageLocation(
+  conversationId,
+  senderId,
+  rawType,
+  rawLatitude,
+  rawLongitude,
+  rawAccuracy,
+  rawDurationMinutes = 15,
+) {
+  const safeConversationId = normalizeId(conversationId);
+  const latitude = Number(rawLatitude);
+  const longitude = Number(rawLongitude);
+  const accuracy = rawAccuracy == null ? null : Number(rawAccuracy);
+  const locationType = String(rawType ?? '').toUpperCase();
+  const durationMinutes = Number(rawDurationMinutes);
+
+  if (!safeConversationId) throw new Error('INVALID_CONVERSATION');
+  if (
+    !['CURRENT', 'LIVE'].includes(locationType) ||
+    !Number.isFinite(latitude) || latitude < -90 || latitude > 90 ||
+    !Number.isFinite(longitude) || longitude < -180 || longitude > 180 ||
+    (accuracy !== null && (!Number.isFinite(accuracy) || accuracy < 0 || accuracy > 100000))
+  ) throw new Error('INVALID_LOCATION');
+  if (locationType === 'LIVE' && ![15, 60, 480].includes(durationMinutes)) {
+    throw new Error('INVALID_LOCATION_DURATION');
+  }
+
+  const expiryMinutes = locationType === 'CURRENT' ? 1440 : durationMinutes;
+  const messageContent = locationType === 'CURRENT'
+    ? 'Shared a location'
+    : 'Started sharing live location';
+
+  const client = await pool.connect();
+  let messageNotification = null;
+  let recipientId = null;
+  try {
+    await client.query('BEGIN');
+    // Serialize live-share creation per sender, including when they open two
+    // different conversations in separate tabs at nearly the same time.
+    await client.query(
+      `SELECT users_id FROM users WHERE users_id = $1 FOR UPDATE`,
+      [senderId],
+    );
+    const access = await client.query(
+      `SELECT
+         recipient.user_id::text AS recipient_id,
+         recipient_user.app_status AS recipient_status,
+         recipient.is_muted AS recipient_muted,
+         EXISTS (
+           SELECT 1 FROM blocked_users b
+           WHERE (b.blocker_id = $2 AND b.blocked_id = recipient.user_id)
+              OR (b.blocker_id = recipient.user_id AND b.blocked_id = $2)
+         ) AS blocked
+       FROM conversations c
+       JOIN conversation_participants mine
+         ON mine.conversation_id = c.conversation_id AND mine.user_id = $2
+       JOIN conversation_participants recipient
+         ON recipient.conversation_id = c.conversation_id AND recipient.user_id <> $2
+       JOIN users recipient_user ON recipient_user.users_id = recipient.user_id
+       WHERE c.conversation_id = $1
+         AND c.conversation_type = 'DIRECT'
+         AND (SELECT COUNT(*) FROM conversation_participants member
+              WHERE member.conversation_id = c.conversation_id) = 2
+       LIMIT 1
+       FOR UPDATE OF c`,
+      [safeConversationId, senderId],
+    );
+    const target = access.rows[0];
+    if (!target) throw new Error('CONVERSATION_NOT_FOUND');
+    if (target.blocked) throw new Error('MESSAGING_BLOCKED');
+    if (target.recipient_status !== 'ACTIVE') throw new Error('RECIPIENT_UNAVAILABLE');
+    recipientId = target.recipient_id;
+
+    // Keep one live share active per sender. A newly started share ends the
+    // sender's previous live shares before this one is created.
+    if (locationType === 'LIVE') {
+      await client.query(
+        `UPDATE message_locations
+         SET stopped_at = CURRENT_TIMESTAMP,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE sender_id = $1
+           AND location_type = 'LIVE'
+           AND stopped_at IS NULL
+           AND expires_at > CURRENT_TIMESTAMP`,
+        [senderId],
+      );
+    }
+
+    const inserted = await client.query(
+      `INSERT INTO messages (conversation_id, sender_id, content)
+       VALUES ($1, $2, $3)
+       RETURNING message_id::text AS message_id,
+                 conversation_id::text AS conversation_id,
+                 sender_id::text AS sender_id,
+                 content, NULL::text AS reply_to_message_id,
+                 FALSE AS is_edited, FALSE AS is_deleted,
+                 FALSE AS is_forwarded, created_at, updated_at`,
+      [safeConversationId, senderId, messageContent],
+    );
+    const messageId = inserted.rows[0].message_id;
+    const locationResult = await client.query(
+      `INSERT INTO message_locations (
+         message_id, conversation_id, sender_id, location_type,
+         latitude, longitude, accuracy_meters, expires_at
+       )
+       VALUES (
+         $1, $2, $3, $4, $5, $6, $7,
+         CURRENT_TIMESTAMP + ($8::int * INTERVAL '1 minute')
+       )
+       RETURNING location_id::text AS location_id,
+                 message_id::text AS message_id,
+                 location_type,
+                 latitude, longitude, accuracy_meters,
+                 expires_at, stopped_at, updated_at,
+                 (location_type = 'LIVE') AS is_active`,
+      [messageId, safeConversationId, senderId, locationType, latitude, longitude, accuracy, expiryMinutes],
+    );
+
+    await client.query(
+      `UPDATE conversations SET updated_at = CURRENT_TIMESTAMP WHERE conversation_id = $1`,
+      [safeConversationId],
+    );
+    await client.query(
+      `UPDATE conversation_participants
+       SET last_read_at = CURRENT_TIMESTAMP, is_archived = FALSE
+       WHERE conversation_id = $1 AND user_id = $2`,
+      [safeConversationId, senderId],
+    );
+    await client.query(
+      `UPDATE conversation_participants SET is_archived = FALSE
+       WHERE conversation_id = $1 AND user_id = $2`,
+      [safeConversationId, recipientId],
+    );
+
+    const profile = await client.query(
+      `SELECT u.bhid_sub AS sender_sub,
+              COALESCE(NULLIF(BTRIM(p.name), ''), 'HavenSocial user') AS sender_name,
+              p.preferred_username AS sender_username,
+              p.picture AS sender_picture
+       FROM users u
+       LEFT JOIN bhid_profile_cache p ON p.bhid_sub = u.bhid_sub
+       WHERE u.users_id = $1`,
+      [senderId],
+    );
+    if (!target.recipient_muted) {
+      messageNotification = await createMessageNotification(
+        client, recipientId, senderId, safeConversationId, messageId,
+      );
+    }
+    await client.query('COMMIT');
+
+    if (messageNotification) {
+      await dispatchNotificationPush(
+        messageNotification, senderId, 'message', null, safeConversationId,
+      );
+    }
+
+    return {
+      ...inserted.rows[0],
+      ...profile.rows[0],
+      media: [],
+      reply_to: null,
+      reactions: [],
+      location: locationResult.rows[0],
+    };
+  } catch (error) {
+    try { await client.query('ROLLBACK'); } catch { /* preserve original error */ }
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+/** Update a live location while it is active; browser clients should throttle updates. */
+export async function updateDirectMessageLocation(
+  conversationId, locationId, userId, rawLatitude, rawLongitude, rawAccuracy,
+) {
+  const safeConversationId = normalizeId(conversationId);
+  const safeLocationId = normalizeId(locationId);
+  const latitude = Number(rawLatitude);
+  const longitude = Number(rawLongitude);
+  const accuracy = rawAccuracy == null ? null : Number(rawAccuracy);
+  if (!safeConversationId || !safeLocationId) throw new Error('INVALID_LOCATION');
+  if (
+    !Number.isFinite(latitude) || latitude < -90 || latitude > 90 ||
+    !Number.isFinite(longitude) || longitude < -180 || longitude > 180 ||
+    (accuracy !== null && (!Number.isFinite(accuracy) || accuracy < 0 || accuracy > 100000))
+  ) throw new Error('INVALID_LOCATION');
+
+  const conversation = await getDirectConversationForUser(safeConversationId, userId);
+  if (!conversation) throw new Error('CONVERSATION_NOT_FOUND');
+  if (!conversation.can_send) throw new Error('MESSAGING_BLOCKED');
+
+  const result = await db.query(
+    `UPDATE message_locations
+     SET latitude = $4,
+         longitude = $5,
+         accuracy_meters = $6,
+         updated_at = CURRENT_TIMESTAMP
+     WHERE location_id = $1
+       AND conversation_id = $2
+       AND sender_id = $3
+       AND location_type = 'LIVE'
+       AND stopped_at IS NULL
+       AND expires_at > CURRENT_TIMESTAMP
+       AND updated_at <= CURRENT_TIMESTAMP - INTERVAL '5 seconds'
+     RETURNING location_id::text AS location_id,
+               message_id::text AS message_id,
+               latitude, longitude, accuracy_meters,
+               expires_at, updated_at`,
+    [safeLocationId, safeConversationId, userId, latitude, longitude, accuracy],
+  );
+  if (result.rows[0]) return { updated: true, location: result.rows[0] };
+
+  const active = await db.query(
+    `SELECT 1 FROM message_locations
+     WHERE location_id = $1 AND conversation_id = $2 AND sender_id = $3
+       AND location_type = 'LIVE' AND stopped_at IS NULL
+       AND expires_at > CURRENT_TIMESTAMP
+     LIMIT 1`,
+    [safeLocationId, safeConversationId, userId],
+  );
+  if (!active.rows[0]) throw new Error('LOCATION_SHARE_NOT_ACTIVE');
+  return { updated: false, throttled: true };
+}
+
+/** Stop an owned live-location share without disclosing future coordinates. */
+export async function stopDirectMessageLocation(conversationId, locationId, userId) {
+  const safeConversationId = normalizeId(conversationId);
+  const safeLocationId = normalizeId(locationId);
+  if (!safeConversationId || !safeLocationId) throw new Error('INVALID_LOCATION');
+
+  // Stopping a share must remain possible even if either participant has
+  // blocked the other. Blocking prevents further updates, not revocation.
+  const result = await db.query(
+    `UPDATE message_locations ml
+     SET stopped_at = COALESCE(ml.stopped_at, CURRENT_TIMESTAMP),
+         updated_at = CURRENT_TIMESTAMP
+     WHERE ml.location_id = $1
+       AND ml.conversation_id = $2
+       AND ml.sender_id = $3
+       AND ml.location_type = 'LIVE'
+       AND EXISTS (
+         SELECT 1 FROM conversations c
+         JOIN conversation_participants cp
+           ON cp.conversation_id = c.conversation_id
+          AND cp.user_id = $3
+         WHERE c.conversation_id = ml.conversation_id
+           AND c.conversation_type = 'DIRECT'
+           AND (SELECT COUNT(*) FROM conversation_participants member
+                WHERE member.conversation_id = c.conversation_id) = 2
+       )
+     RETURNING ml.location_id::text AS location_id,
+               ml.message_id::text AS message_id,
+               ml.latitude, ml.longitude, ml.accuracy_meters,
+               ml.expires_at, ml.stopped_at, ml.updated_at`,
+    [safeLocationId, safeConversationId, userId],
+  );
+  if (!result.rows[0]) throw new Error('LOCATION_SHARE_NOT_FOUND');
+  return result.rows[0];
+}
 
 /** Resolve an attachment only when the requesting user belongs to its direct conversation. */
 export async function getDirectMessageMediaForUser(mediaId, userId) {
@@ -1087,6 +1423,54 @@ export async function toggleDirectMessageReaction(conversationId, messageId, use
   }));
 }
 
+/**
+ * Edit the text of an owned, non-deleted text-only message in a direct conversation.
+ * @param {string | number} conversationId
+ * @param {string | number} messageId
+ * @param {string | number} userId
+ * @param {string} rawContent
+ */
+export async function editDirectMessage(conversationId, messageId, userId, rawContent) {
+  const safeConversationId = normalizeId(conversationId);
+  const safeMessageId = normalizeId(messageId);
+  const content = typeof rawContent === 'string' ? rawContent.trim() : '';
+  if (!safeConversationId || !safeMessageId) throw new Error('INVALID_MESSAGE');
+  if (!content || content.length > 10000) throw new Error('INVALID_MESSAGE_CONTENT');
+
+  const result = await db.query(
+    `UPDATE messages m
+     SET content = $4,
+         is_edited = TRUE,
+         updated_at = CURRENT_TIMESTAMP
+     WHERE m.message_id = $1
+       AND m.conversation_id = $2
+       AND m.sender_id = $3
+       AND m.is_deleted = FALSE
+       AND EXISTS (
+         SELECT 1 FROM conversations c
+         JOIN conversation_participants cp
+           ON cp.conversation_id = c.conversation_id AND cp.user_id = $3
+         WHERE c.conversation_id = m.conversation_id
+           AND c.conversation_type = 'DIRECT'
+           AND (SELECT COUNT(*) FROM conversation_participants member
+                WHERE member.conversation_id = c.conversation_id) = 2
+       )
+       AND NOT EXISTS (SELECT 1 FROM message_locations ml WHERE ml.message_id = m.message_id)
+     RETURNING m.message_id::text AS message_id,
+               m.conversation_id::text AS conversation_id,
+               m.sender_id::text AS sender_id,
+               m.content, m.is_edited, m.is_deleted, m.updated_at`,
+    [safeMessageId, safeConversationId, userId, content],
+  );
+  if (!result.rows[0]) return null;
+
+  await db.query(
+    `UPDATE conversations SET updated_at = CURRENT_TIMESTAMP WHERE conversation_id = $1`,
+    [safeConversationId],
+  );
+  return result.rows[0];
+}
+
 /** Soft-delete a direct message for both participants. Only its sender may delete it. */
 export async function deleteDirectMessage(conversationId, messageId, userId) {
   const safeConversationId = normalizeId(conversationId);
@@ -1133,6 +1517,15 @@ export async function deleteDirectMessage(conversationId, messageId, userId) {
     await client.query(
       `UPDATE conversations SET updated_at = CURRENT_TIMESTAMP WHERE conversation_id = $1`,
       [safeConversationId],
+    );
+
+    await client.query(
+      `UPDATE message_locations
+       SET latitude = NULL, longitude = NULL, accuracy_meters = NULL,
+           stopped_at = COALESCE(stopped_at, CURRENT_TIMESTAMP),
+           updated_at = CURRENT_TIMESTAMP
+       WHERE message_id = $1`,
+      [safeMessageId],
     );
 
     await client.query('COMMIT');
@@ -1259,37 +1652,61 @@ export async function touchDirectMessagePresence(userId) {
   return true;
 }
 
-/** Set or clear the current user's typing state in a direct conversation. */
-export async function setDirectConversationTypingState(conversationId, userId, isTyping) {
+/**
+ * Set or clear a short-lived direct-message activity state.
+ * @param {string | number} conversationId
+ * @param {string | number} userId
+ * @param {'TYPING' | 'RECORDING' | 'ATTACHING' | null} rawActivity
+ * @param {number | null} [rawProgress=null]
+ */
+export async function setDirectConversationActivityState(
+  conversationId, userId, rawActivity, rawProgress = null,
+) {
   const safeConversationId = normalizeId(conversationId);
   const safeUserId = normalizeId(userId);
   if (!safeConversationId || !safeUserId) throw new Error('INVALID_CONVERSATION');
+
+  const activity = rawActivity == null ? null : String(rawActivity).toUpperCase();
+  const allowed = new Set(['TYPING', 'RECORDING', 'ATTACHING']);
+  if (activity !== null && !allowed.has(activity)) throw new Error('INVALID_ACTIVITY');
+  const progress = rawProgress == null ? null : Number(rawProgress);
+  if (progress !== null && (!Number.isInteger(progress) || progress < 0 || progress > 100)) {
+    throw new Error('INVALID_ACTIVITY_PROGRESS');
+  }
 
   const conversation = await getDirectConversationForUser(safeConversationId, safeUserId);
   if (!conversation) throw new Error('CONVERSATION_NOT_FOUND');
   if (!conversation.can_send) throw new Error('MESSAGING_BLOCKED');
 
-  if (isTyping) {
-    await db.query(
-      `INSERT INTO message_typing_states (
-         conversation_id, user_id, expires_at, updated_at
-       )
-       VALUES ($1, $2, CURRENT_TIMESTAMP + INTERVAL '8 seconds', CURRENT_TIMESTAMP)
-       ON CONFLICT (conversation_id, user_id)
-       DO UPDATE SET
-         expires_at = EXCLUDED.expires_at,
-         updated_at = CURRENT_TIMESTAMP`,
-      [safeConversationId, safeUserId],
-    );
-  } else {
+  if (activity === null) {
     await db.query(
       `DELETE FROM message_typing_states
        WHERE conversation_id = $1 AND user_id = $2`,
       [safeConversationId, safeUserId],
     );
+  } else {
+    await db.query(
+      `INSERT INTO message_typing_states (
+         conversation_id, user_id, expires_at, updated_at, activity_type, progress
+       )
+       VALUES ($1, $2, CURRENT_TIMESTAMP + INTERVAL '8 seconds', CURRENT_TIMESTAMP, $3, $4)
+       ON CONFLICT (conversation_id, user_id)
+       DO UPDATE SET
+         expires_at = EXCLUDED.expires_at,
+         updated_at = CURRENT_TIMESTAMP,
+         activity_type = EXCLUDED.activity_type,
+         progress = EXCLUDED.progress`,
+      [safeConversationId, safeUserId, activity, progress],
+    );
   }
-
   return true;
+}
+
+/** Compatibility wrapper for existing typing-only callers. */
+export async function setDirectConversationTypingState(conversationId, userId, isTyping) {
+  return setDirectConversationActivityState(
+    conversationId, userId, isTyping ? 'TYPING' : null, null,
+  );
 }
 
 /** Read the other participant's message presence and non-expired typing state. */
@@ -1306,6 +1723,8 @@ export async function getDirectConversationPresence(conversationId, userId) {
     return {
       is_online: false,
       is_typing: false,
+      activity: null,
+      progress: null,
       last_seen_at: null,
     };
   }
@@ -1317,16 +1736,16 @@ export async function getDirectConversationPresence(conversationId, userId) {
          presence.last_seen_at >= CURRENT_TIMESTAMP - INTERVAL '75 seconds',
          FALSE
        ) AS is_online,
-       EXISTS (
-         SELECT 1
-         FROM message_typing_states typing
-         WHERE typing.conversation_id = $1
-           AND typing.user_id = other.user_id
-           AND typing.expires_at > CURRENT_TIMESTAMP
-       ) AS is_typing
+       COALESCE(activity.activity_type = 'TYPING', FALSE) AS is_typing,
+       activity.activity_type,
+       activity.progress
      FROM conversation_participants other
      LEFT JOIN message_user_presence presence
        ON presence.user_id = other.user_id
+     LEFT JOIN message_typing_states activity
+       ON activity.conversation_id = $1
+      AND activity.user_id = other.user_id
+      AND activity.expires_at > CURRENT_TIMESTAMP
      WHERE other.conversation_id = $1
        AND other.user_id <> $2
      LIMIT 1`,
@@ -1339,6 +1758,8 @@ export async function getDirectConversationPresence(conversationId, userId) {
   return {
     is_online: Boolean(row.is_online),
     is_typing: Boolean(row.is_typing),
+    activity: row.activity_type ?? null,
+    progress: row.progress == null ? null : Number(row.progress),
     last_seen_at: row.last_seen_at ?? null,
   };
 }

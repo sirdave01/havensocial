@@ -3,139 +3,60 @@ import { NextResponse } from 'next/server';
 import { getLinkedUser } from '@/lib/linked-user';
 import { readJsonObject } from '@/lib/http';
 import {
-  getDirectConversationForUser,
   getDirectConversationPresence,
-  setDirectConversationTypingState,
+  setDirectConversationActivityState,
 } from '@/models/messaging.js';
 
-type RouteContext = {
-  params: Promise<{ conversationId: string }>;
-};
-
-export const runtime = 'nodejs';
-
-const MAX_POSTGRES_BIGINT = '9223372036854775807';
+type RouteContext = { params: Promise<{ conversationId: string }> };
 const noStore = { 'Cache-Control': 'private, no-store, max-age=0' };
-
-function isValidBigintId(value: string) {
-  return (
-    /^[1-9]\d{0,18}$/.test(value) &&
-    value.length <= 19 &&
-    !(value.length === 19 && value > MAX_POSTGRES_BIGINT)
-  );
-}
-
-function logPresenceFailure(action: string, error: unknown) {
-  const databaseError = error && typeof error === 'object'
-    ? error as { code?: unknown; constraint?: unknown }
-    : null;
-
-  console.error(`Direct-message presence ${action} failed:`, {
-    errorName: error instanceof Error ? error.name : 'NonError',
-    ...(typeof databaseError?.code === 'string'
-      ? { databaseCode: databaseError.code }
-      : {}),
-    ...(typeof databaseError?.constraint === 'string'
-      ? { databaseConstraint: databaseError.constraint }
-      : {}),
-  });
-}
 
 export async function GET(_request: Request, { params }: RouteContext) {
   const user = await getLinkedUser();
-  if (!user) {
-    return NextResponse.json(
-      { message: 'Your session has expired. Please sign in again.' },
-      { status: 401, headers: noStore },
-    );
-  }
-
+  if (!user) return NextResponse.json({ message: 'Unauthorized' }, { status: 401, headers: noStore });
   const { conversationId } = await params;
-  if (!isValidBigintId(conversationId)) {
-    return NextResponse.json(
-      { message: 'Invalid conversation ID.' },
-      { status: 400, headers: noStore },
-    );
-  }
 
   try {
     const presence = await getDirectConversationPresence(conversationId, user.users_id);
-    if (!presence) {
-      return NextResponse.json(
-        { message: 'Conversation not found.' },
-        { status: 404, headers: noStore },
-      );
-    }
-
-    return NextResponse.json(
-      {
-        isOnline: presence.is_online,
-        isTyping: presence.is_typing,
-        lastSeenAt: presence.last_seen_at,
-      },
-      { headers: noStore },
-    );
+    if (!presence) return NextResponse.json({ message: 'Conversation not found.' }, { status: 404, headers: noStore });
+    return NextResponse.json(presence, { headers: noStore });
   } catch (error) {
-    logPresenceFailure('lookup', error);
-    return NextResponse.json(
-      { message: 'Presence information is temporarily unavailable.' },
-      { status: 500, headers: noStore },
-    );
+    console.error('Could not load conversation presence:', error);
+    return NextResponse.json({ message: 'Presence is temporarily unavailable.' }, { status: 500, headers: noStore });
   }
 }
 
 export async function POST(request: Request, { params }: RouteContext) {
   const user = await getLinkedUser();
-  if (!user) {
-    return NextResponse.json(
-      { message: 'Your session has expired. Please sign in again.' },
-      { status: 401, headers: noStore },
-    );
-  }
-
+  if (!user) return NextResponse.json({ message: 'Unauthorized' }, { status: 401, headers: noStore });
   const { conversationId } = await params;
-  if (!isValidBigintId(conversationId)) {
-    return NextResponse.json(
-      { message: 'Invalid conversation ID.' },
-      { status: 400, headers: noStore },
-    );
-  }
-
   const body = await readJsonObject(request);
-  if (!body || typeof body.typing !== 'boolean') {
-    return NextResponse.json(
-      { message: 'Invalid presence update.' },
-      { status: 400, headers: noStore },
-    );
+  if (!body) return NextResponse.json({ message: 'Invalid activity request.' }, { status: 400, headers: noStore });
+
+  const rawActivity = body.activity == null ? null : String(body.activity).toUpperCase();
+  const activity = rawActivity === null ? null
+    : rawActivity === 'TYPING' || rawActivity === 'RECORDING' || rawActivity === 'ATTACHING'
+      ? rawActivity : 'INVALID';
+  const progress = body.progress == null ? null : Number(body.progress);
+  if (activity === 'INVALID' || (progress !== null && (!Number.isInteger(progress) || progress < 0 || progress > 100))) {
+    return NextResponse.json({ message: 'Invalid activity state.' }, { status: 400, headers: noStore });
   }
 
   try {
-    const conversation = await getDirectConversationForUser(conversationId, user.users_id);
-    if (!conversation) {
-      return NextResponse.json(
-        { message: 'Conversation not found.' },
-        { status: 404, headers: noStore },
-      );
-    }
-    if (!conversation.can_send) {
-      return NextResponse.json(
-        { message: 'Presence is unavailable for this conversation.' },
-        { status: 403, headers: noStore },
-      );
-    }
-
-    await setDirectConversationTypingState(
+    await setDirectConversationActivityState(
       conversationId,
       user.users_id,
-      body.typing,
+      activity,
+      progress,
     );
-
-    return NextResponse.json({ ok: true }, { headers: noStore });
+    return NextResponse.json({ success: true }, { headers: noStore });
   } catch (error) {
-    logPresenceFailure('update', error);
-    return NextResponse.json(
-      { message: 'Presence could not be updated.' },
-      { status: 500, headers: noStore },
-    );
+    const code = error instanceof Error ? error.message : '';
+    const status = code === 'CONVERSATION_NOT_FOUND' ? 404
+      : code === 'MESSAGING_BLOCKED' ? 403
+      : code.startsWith('INVALID_') ? 400 : 500;
+    if (status === 500) console.error('Could not update conversation activity:', error);
+    return NextResponse.json({ message: status === 500 ? 'Activity could not be updated.' : code.replaceAll('_', ' ').toLowerCase() }, {
+      status, headers: noStore,
+    });
   }
 }

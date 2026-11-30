@@ -5,8 +5,13 @@ import {
   ChevronDown,
   FileText,
   Forward as ForwardIcon,
+  Pencil,
+  Check,
+  XCircle,
   Image as ImageIcon,
   Mic,
+  MapPin,
+  Navigation,
   Pause,
   Paperclip,
   Play,
@@ -46,6 +51,19 @@ type MessageReaction = {
   reacted_by_me: boolean;
 };
 
+type MessageLocation = {
+  location_id: string;
+  message_id: string;
+  location_type: 'CURRENT' | 'LIVE';
+  latitude: number | string | null;
+  longitude: number | string | null;
+  accuracy_meters: number | string | null;
+  expires_at: string | Date;
+  stopped_at: string | Date | null;
+  updated_at: string | Date;
+  is_active: boolean;
+};
+
 type MessageReplyPreview = {
   message_id: string;
   content: string | null;
@@ -71,6 +89,7 @@ type MessageItem = {
   media?: MessageMediaItem[];
   reactions?: MessageReaction[];
   reply_to?: MessageReplyPreview | null;
+  location?: MessageLocation | null;
 };
 
 type OtherParticipant = {
@@ -84,6 +103,8 @@ type OtherParticipant = {
 type ConversationPresence = {
   isOnline: boolean;
   isTyping: boolean;
+  activity: 'TYPING' | 'RECORDING' | 'ATTACHING' | null;
+  progress: number | null;
   lastSeenAt: string | null;
 };
 
@@ -232,28 +253,12 @@ function uploadWithProgress(
   contentType: string,
   onProgress: (percentage: number) => void,
 ) {
-  // Local-development uploads go through HavenSocial's authenticated route.
-  if (uploadUrl.startsWith('/')) {
-    return fetch(uploadUrl, {
-      method: 'PUT',
-      credentials: 'same-origin',
-      cache: 'no-store',
-      headers: { 'Content-Type': contentType },
-      body: file,
-    }).then(async (response) => {
-      const payload = await readJson<{ message?: string }>(response);
-      if (!response.ok) {
-        throw new Error(payload?.message || 'The attachment could not be uploaded.');
-      }
-      onProgress(100);
-    });
-  }
-
-  // S3 presigned PUT uploads use XHR so the UI can show real upload progress.
+  // Both local private uploads and S3 presigned uploads use XHR so the sender
+  // and recipient can receive meaningful upload-progress updates.
   return new Promise<void>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('PUT', uploadUrl, true);
-    xhr.withCredentials = false;
+    xhr.withCredentials = uploadUrl.startsWith('/') || uploadUrl.startsWith(window.location.origin);
     xhr.timeout = 120_000;
     xhr.setRequestHeader('Content-Type', contentType);
 
@@ -288,6 +293,36 @@ function formatAudioTime(value: number) {
   const seconds = Math.floor(value);
   const minutes = Math.floor(seconds / 60);
   return `${minutes}:${String(seconds % 60).padStart(2, '0')}`;
+}
+
+function getBrowserPosition(): Promise<GeolocationPosition> {
+  return new Promise((resolve, reject) => {
+    if (!navigator.geolocation) {
+      reject(new Error('Location sharing is not supported by this browser.'));
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(resolve, reject, {
+      enableHighAccuracy: true,
+      maximumAge: 5_000,
+      timeout: 20_000,
+    });
+  });
+}
+
+function formatLocationExpiry(value: string | Date) {
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return 'with a time limit';
+  return `until ${new Intl.DateTimeFormat('en-NG', { hour: 'numeric', minute: '2-digit' }).format(date)}`;
+}
+
+function distanceBetweenMeters(a: { latitude: number; longitude: number }, b: { latitude: number; longitude: number }) {
+  const radians = (value: number) => value * Math.PI / 180;
+  const dLat = radians(b.latitude - a.latitude);
+  const dLon = radians(b.longitude - a.longitude);
+  const lat1 = radians(a.latitude);
+  const lat2 = radians(b.latitude);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) ** 2;
+  return 6_371_000 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
 }
 
 function VoiceNotePlayer({ media }: { media: MessageMediaItem }) {
@@ -547,6 +582,9 @@ export default function ConversationView({
   const [requestingMicrophone, setRequestingMicrophone] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [replyingTo, setReplyingTo] = useState<MessageItem | null>(null);
+  const [editingMessage, setEditingMessage] = useState<MessageItem | null>(null);
+  const [editContent, setEditContent] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
   const [selectedMessageId, setSelectedMessageId] = useState<string | null>(null);
   const [openMessageMenuId, setOpenMessageMenuId] = useState<string | null>(null);
   const [reactionBusyMessageId, setReactionBusyMessageId] = useState<string | null>(null);
@@ -560,8 +598,15 @@ export default function ConversationView({
   const [presence, setPresence] = useState<ConversationPresence>({
     isOnline: false,
     isTyping: false,
+    activity: null,
+    progress: null,
     lastSeenAt: null,
   });
+  const [attachmentMenuOpen, setAttachmentMenuOpen] = useState(false);
+  const [liveLocationDurationMenuOpen, setLiveLocationDurationMenuOpen] = useState(false);
+  const [locationBusy, setLocationBusy] = useState(false);
+  const [activeLiveLocationId, setActiveLiveLocationId] = useState<string | null>(null);
+  const [activeLiveLocationExpiresAt, setActiveLiveLocationExpiresAt] = useState<string | null>(null);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
   const pendingScrollAdjustmentRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
   const messageInputRef = useRef<HTMLTextAreaElement>(null);
@@ -578,6 +623,8 @@ export default function ConversationView({
   const typingIdleTimeoutRef = useRef<number | null>(null);
   const lastTypingSignalAtRef = useRef(0);
   const typingRequestQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const lastUploadPresenceRef = useRef<{ progress: number; at: number }>({ progress: -10, at: 0 });
+  const liveLocationWatchIdRef = useRef<number | null>(null);
   const isNearBottom = useRef(true);
 
 
@@ -605,7 +652,11 @@ export default function ConversationView({
     return false;
   }, [conversationId]);
 
-  const postPresence = useCallback(async (update: { typing?: boolean } = {}) => {
+  const postPresence = useCallback(async (update: {
+    typing?: boolean;
+    activity?: 'TYPING' | 'RECORDING' | 'ATTACHING' | null;
+    progress?: number | null;
+  } = {}) => {
     if (!participant.can_send) return;
     try {
       await fetch(
@@ -623,14 +674,21 @@ export default function ConversationView({
     }
   }, [conversationId, participant.can_send]);
 
-  const queueTypingState = useCallback((typing: boolean) => {
+  const queueActivityState = useCallback((
+    activity: 'TYPING' | 'RECORDING' | 'ATTACHING' | null,
+    progress: number | null = null,
+  ) => {
     typingRequestQueueRef.current = typingRequestQueueRef.current
       .catch(() => undefined)
       .then(async () => {
-        await postPresence({ typing });
+        await postPresence({ activity, progress });
       });
     return typingRequestQueueRef.current;
   }, [postPresence]);
+
+  const queueTypingState = useCallback((typing: boolean) => (
+    queueActivityState(typing ? 'TYPING' : null)
+  ), [queueActivityState]);
 
   const refreshPresence = useCallback(async () => {
     if (document.visibilityState === 'hidden' || !participant.can_send) return;
@@ -642,9 +700,16 @@ export default function ConversationView({
       if (!response.ok) return;
       const payload = await readJson<ConversationPresence>(response);
       if (!payload) return;
+      const activity = payload.activity === 'TYPING' || payload.activity === 'RECORDING' || payload.activity === 'ATTACHING'
+        ? payload.activity
+        : payload.isTyping ? 'TYPING' : null;
       setPresence({
         isOnline: Boolean(payload.isOnline),
-        isTyping: Boolean(payload.isTyping),
+        isTyping: activity === 'TYPING',
+        activity,
+        progress: Number.isInteger(Number(payload.progress)) && payload.progress !== null
+          ? Math.max(0, Math.min(100, Number(payload.progress)))
+          : null,
         lastSeenAt: typeof payload.lastSeenAt === 'string' ? payload.lastSeenAt : null,
       });
     } catch {
@@ -792,6 +857,70 @@ export default function ConversationView({
     }
   }
 
+  function beginEdit(message: MessageItem) {
+    if (
+      String(message.sender_id) !== String(viewerId) ||
+      message.is_deleted ||
+      !message.content?.trim() ||
+      message.location
+    ) return;
+    setEditingMessage(message);
+    setEditContent(message.content);
+    setSelectedMessageId(null);
+    setOpenMessageMenuId(null);
+    setReplyingTo(null);
+  }
+
+  function cancelEdit() {
+    if (savingEdit) return;
+    setEditingMessage(null);
+    setEditContent('');
+  }
+
+  async function saveEditedMessage() {
+    if (!editingMessage || savingEdit) return;
+    const trimmed = editContent.trim();
+    if (!trimmed || trimmed.length > 10000) {
+      setError('Edited messages must contain between 1 and 10,000 characters.');
+      return;
+    }
+    if (trimmed === editingMessage.content?.trim()) {
+      cancelEdit();
+      return;
+    }
+
+    setSavingEdit(true);
+    setError('');
+    try {
+      const response = await fetch(
+        `/api/messages/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(editingMessage.message_id)}`,
+        {
+          method: 'PATCH',
+          credentials: 'same-origin',
+          cache: 'no-store',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ content: trimmed }),
+        },
+      );
+      const payload = await readJson<{ message?: MessageItem | string; messageText?: string }>(response);
+      if (!response.ok || !payload?.message || typeof payload.message !== 'object') {
+        const message = typeof payload?.message === 'string' ? payload.message : payload?.messageText;
+        throw new Error(message || 'This message could not be edited.');
+      }
+      const updated = payload.message;
+      setMessages((current) => current.map((item) => (
+        item.message_id === updated.message_id ? { ...item, ...updated } : item
+      )));
+      setEditingMessage(null);
+      setEditContent('');
+      window.dispatchEvent(new Event('havensocial:messages-updated'));
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'This message could not be edited.');
+    } finally {
+      setSavingEdit(false);
+    }
+  }
+
   async function deleteMessage(message: MessageItem) {
     if (String(message.sender_id) !== String(viewerId)) return;
     const confirmed = window.confirm('Delete this message for everyone in this conversation?');
@@ -883,6 +1012,12 @@ export default function ConversationView({
       document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, [initialMessages, markAsRead, refreshMessages]);
+
+  useEffect(() => {
+    if (!presence.activity || !isNearBottom.current) return;
+    const panel = messagesContainerRef.current;
+    if (panel) panel.scrollTo({ top: panel.scrollHeight, behavior: 'smooth' });
+  }, [presence.activity, presence.progress]);
 
   useEffect(() => {
     if (!participant.can_send) return;
@@ -1032,6 +1167,7 @@ export default function ConversationView({
   }
 
   function discardVoiceRecording() {
+    void queueActivityState(null);
     keepRecordingRef.current = false;
     recordingChunksRef.current = [];
     recordingElapsedMsRef.current = 0;
@@ -1099,6 +1235,7 @@ export default function ConversationView({
       };
 
       recorder.onerror = () => {
+        void queueActivityState(null);
         keepRecordingRef.current = false;
         recordingChunksRef.current = [];
         recordingStreamRef.current?.getTracks().forEach((track) => track.stop());
@@ -1110,6 +1247,7 @@ export default function ConversationView({
       };
 
       recorder.onstop = () => {
+        void queueActivityState(null);
         const chunks = recordingChunksRef.current;
         recordingChunksRef.current = [];
         recordingStreamRef.current?.getTracks().forEach((track) => track.stop());
@@ -1161,6 +1299,7 @@ export default function ConversationView({
 
       recorder.start(250);
       setIsRecording(true);
+      void queueActivityState('RECORDING');
     } catch (caught) {
       const errorName = caught instanceof Error ? caught.name : '';
       const message = errorName === 'NotAllowedError' || errorName === 'PermissionDeniedError'
@@ -1174,6 +1313,7 @@ export default function ConversationView({
       recordingStreamRef.current = null;
       recorderRef.current = null;
       keepRecordingRef.current = false;
+      void queueActivityState(null);
       setError(message);
     } finally {
       setRequestingMicrophone(false);
@@ -1192,6 +1332,16 @@ export default function ConversationView({
     return () => window.clearInterval(intervalId);
   }, [isRecording, isRecordingPaused, stopVoiceRecording]);
 
+  useEffect(() => {
+    if (!isRecording || !participant.can_send) return;
+    const refreshRecordingActivity = () => {
+      void queueActivityState('RECORDING');
+    };
+    refreshRecordingActivity();
+    const intervalId = window.setInterval(refreshRecordingActivity, 3_500);
+    return () => window.clearInterval(intervalId);
+  }, [isRecording, participant.can_send, queueActivityState]);
+
   function formatRecordingTime(seconds: number) {
     const minutes = Math.floor(seconds / 60).toString().padStart(2, '0');
     const remainder = (seconds % 60).toString().padStart(2, '0');
@@ -1207,6 +1357,8 @@ export default function ConversationView({
   function handleFileSelection(event: ChangeEvent<HTMLInputElement>) {
     const selected = Array.from(event.target.files || []);
     event.target.value = '';
+    setAttachmentMenuOpen(false);
+    setLiveLocationDurationMenuOpen(false);
     if (!selected.length) return;
 
     const availableSlots = MAX_MESSAGE_ATTACHMENTS - pendingFiles.length;
@@ -1295,7 +1447,15 @@ export default function ConversationView({
       payload.uploadUrl,
       item.file,
       item.mimeType,
-      (progress) => updatePendingFile(item.id, { progress, status: 'uploading', error: undefined }),
+      (progress) => {
+        updatePendingFile(item.id, { progress, status: 'uploading', error: undefined });
+        const now = Date.now();
+        const previous = lastUploadPresenceRef.current;
+        if (progress === 100 || progress - previous.progress >= 10 || now - previous.at >= 1_500) {
+          lastUploadPresenceRef.current = { progress, at: now };
+          void queueActivityState('ATTACHING', progress);
+        }
+      },
     );
 
     updatePendingFile(item.id, {
@@ -1316,6 +1476,16 @@ export default function ConversationView({
     stopTyping();
     setSending(true);
     setError('');
+    const hasUploads = pendingFiles.length > 0;
+    let uploadActivityInterval: number | null = null;
+    if (hasUploads) {
+      lastUploadPresenceRef.current = { progress: 0, at: 0 };
+      void queueActivityState('ATTACHING', 0);
+      // Keep the recipient's activity chip alive during slow or stalled uploads.
+      uploadActivityInterval = window.setInterval(() => {
+        void queueActivityState('ATTACHING', lastUploadPresenceRef.current.progress);
+      }, 3_500);
+    }
 
     try {
       const attachments: Array<{ key: string; fileName: string }> = [];
@@ -1377,9 +1547,198 @@ export default function ConversationView({
         caught instanceof Error ? caught.message : 'Message could not be sent.',
       );
     } finally {
+      if (uploadActivityInterval !== null) window.clearInterval(uploadActivityInterval);
+      if (hasUploads) void queueActivityState(null);
       setSending(false);
     }
   }
+
+
+  async function createLocationMessage(kind: 'CURRENT' | 'LIVE', durationMinutes = 15) {
+    if (!participant.can_send || locationBusy) return;
+    setLocationBusy(true);
+    setError('');
+    setAttachmentMenuOpen(false);
+    setLiveLocationDurationMenuOpen(false);
+    try {
+      const position = await getBrowserPosition();
+      const response = await fetch(
+        `/api/messages/conversations/${encodeURIComponent(conversationId)}/locations`,
+        {
+          method: 'POST',
+          credentials: 'same-origin',
+          cache: 'no-store',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            kind,
+            latitude: position.coords.latitude,
+            longitude: position.coords.longitude,
+            accuracy: position.coords.accuracy,
+            durationMinutes,
+          }),
+        },
+      );
+      const payload = await readJson<{ message?: MessageItem; messageText?: string }>(response);
+      if (!response.ok || !payload?.message || typeof payload.message !== 'object') {
+        throw new Error(payload?.messageText || 'Your location could not be shared.');
+      }
+      const sharedMessage = payload.message;
+      setMessages((current) => [...current.filter((item) => item.message_id !== sharedMessage.message_id), sharedMessage]);
+      if (kind === 'LIVE' && sharedMessage.location?.location_id) {
+        setActiveLiveLocationId(sharedMessage.location.location_id);
+        setActiveLiveLocationExpiresAt(String(sharedMessage.location.expires_at));
+      }
+      window.dispatchEvent(new Event('havensocial:messages-updated'));
+    } catch (caught) {
+      const errorName = caught instanceof Error ? caught.name : '';
+      const geoCode = caught && typeof caught === 'object' && 'code' in caught
+        ? Number(caught.code)
+        : null;
+      const userMessage = errorName === 'NotAllowedError' || errorName === 'PermissionDeniedError' || geoCode === 1
+        ? 'Location permission was denied. Allow location access in your browser settings and try again.'
+        : errorName === 'TimeoutError' || geoCode === 3
+          ? 'Your location could not be determined in time. Please try again.'
+          : caught instanceof Error
+            ? caught.message
+            : 'Your location could not be shared.';
+      setError(userMessage);
+    } finally {
+      setLocationBusy(false);
+    }
+  }
+
+  async function stopLiveLocation(locationId: string) {
+    try {
+      const response = await fetch(
+        `/api/messages/conversations/${encodeURIComponent(conversationId)}/locations/${encodeURIComponent(locationId)}`,
+        {
+          method: 'PATCH',
+          credentials: 'same-origin',
+          cache: 'no-store',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'STOP' }),
+        },
+      );
+      const payload = await readJson<{ message?: string }>(response);
+      if (!response.ok) throw new Error(payload?.message || 'Live location could not be stopped.');
+      const stoppedAt = new Date().toISOString();
+      setMessages((current) => current.map((message) => (
+        message.location?.location_id === locationId
+          ? { ...message, location: { ...message.location, is_active: false, stopped_at: stoppedAt } }
+          : message
+      )));
+      setActiveLiveLocationId((current) => current === locationId ? null : current);
+      setActiveLiveLocationExpiresAt(null);
+      window.dispatchEvent(new Event('havensocial:messages-updated'));
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Live location could not be stopped.');
+    }
+  }
+
+  // A live share is continuously updated while its conversation remains open.
+  // Leaving the conversation stops the web watch and marks the share as stopped.
+  useEffect(() => {
+    if (!activeLiveLocationId || !participant.can_send || !navigator.geolocation) return;
+    let lastSent: { latitude: number; longitude: number; at: number } | null = null;
+    const locationId = activeLiveLocationId;
+    const watchId = navigator.geolocation.watchPosition((position) => {
+      const next = {
+        latitude: position.coords.latitude,
+        longitude: position.coords.longitude,
+        at: Date.now(),
+      };
+      if (lastSent && next.at - lastSent.at < 10_000 &&
+          distanceBetweenMeters(lastSent, next) < 20) return;
+      lastSent = next;
+      void fetch(
+        `/api/messages/conversations/${encodeURIComponent(conversationId)}/locations/${encodeURIComponent(locationId)}`,
+        {
+          method: 'PATCH',
+          credentials: 'same-origin',
+          cache: 'no-store',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'UPDATE',
+            latitude: next.latitude,
+            longitude: next.longitude,
+            accuracy: position.coords.accuracy,
+          }),
+        },
+      ).catch(() => undefined);
+    }, (geoError) => {
+      if (geoError.code === geoError.PERMISSION_DENIED) {
+        setError('Location permission was revoked. Live location sharing may stop updating.');
+      }
+    }, { enableHighAccuracy: true, maximumAge: 5_000, timeout: 20_000 });
+    liveLocationWatchIdRef.current = watchId;
+
+    return () => {
+      navigator.geolocation.clearWatch(watchId);
+      if (liveLocationWatchIdRef.current === watchId) liveLocationWatchIdRef.current = null;
+      // The stop is idempotent. keepalive lets the server receive it during navigation.
+      void fetch(
+        `/api/messages/conversations/${encodeURIComponent(conversationId)}/locations/${encodeURIComponent(locationId)}`,
+        {
+          method: 'PATCH',
+          credentials: 'same-origin',
+          cache: 'no-store',
+          keepalive: true,
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'STOP' }),
+        },
+      ).catch(() => undefined);
+    };
+  }, [activeLiveLocationId, conversationId, participant.can_send]);
+
+  // Stop the browser watch automatically when the selected live-share duration expires.
+  useEffect(() => {
+    if (!activeLiveLocationId || !activeLiveLocationExpiresAt) return;
+    const expiresAt = new Date(activeLiveLocationExpiresAt).getTime();
+    const remainingMs = expiresAt - Date.now();
+    const stop = () => {
+      const locationId = activeLiveLocationId;
+      void fetch(
+        `/api/messages/conversations/${encodeURIComponent(conversationId)}/locations/${encodeURIComponent(locationId)}`,
+        {
+          method: 'PATCH',
+          credentials: 'same-origin',
+          cache: 'no-store',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'STOP' }),
+        },
+      ).catch(() => undefined);
+      const stoppedAt = new Date().toISOString();
+      setMessages((current) => current.map((message) => (
+        message.location?.location_id === locationId
+          ? { ...message, location: { ...message.location, is_active: false, stopped_at: stoppedAt } }
+          : message
+      )));
+      setActiveLiveLocationId((current) => current === locationId ? null : current);
+      setActiveLiveLocationExpiresAt(null);
+    };
+    if (!Number.isFinite(expiresAt) || remainingMs <= 0) {
+      stop();
+      return;
+    }
+    const timeoutId = window.setTimeout(stop, remainingMs);
+    return () => window.clearTimeout(timeoutId);
+  }, [activeLiveLocationId, activeLiveLocationExpiresAt, conversationId]);
+
+  // Restore an in-progress share after a refresh, but only for the sender's own message.
+  useEffect(() => {
+    if (!participant.can_send) return;
+    const activeShare = [...messages].reverse().find((message) =>
+      String(message.sender_id) === String(viewerId) &&
+      message.location?.location_type === 'LIVE' &&
+      message.location.is_active,
+    );
+    const nextId = activeShare?.location?.location_id ?? null;
+    const nextExpiry = activeShare?.location?.expires_at
+      ? String(activeShare.location.expires_at)
+      : null;
+    setActiveLiveLocationId((current) => current === nextId ? current : nextId);
+    setActiveLiveLocationExpiresAt((current) => current === nextExpiry ? current : nextExpiry);
+  }, [messages, participant.can_send, viewerId]);
 
   async function loadOlder() {
     const oldest = messages[0]?.message_id;
@@ -1478,11 +1837,9 @@ export default function ConversationView({
                 alignItems: 'center',
                 gap: 6,
                 marginTop: 2,
-                color: presence.isTyping
-                  ? 'var(--accent, #60a5fa)'
-                  : presence.isOnline
-                    ? '#22c55e'
-                    : 'var(--text-muted, #94a3b8)',
+                color: presence.isOnline
+                  ? '#22c55e'
+                  : 'var(--text-muted, #94a3b8)',
                 fontSize: 11,
               }}
             >
@@ -1496,11 +1853,9 @@ export default function ConversationView({
                   background: presence.isOnline ? '#22c55e' : '#94a3b8',
                 }}
               />
-              {presence.isTyping
-                ? 'typing…'
-                : presence.isOnline
-                  ? 'Online'
-                  : formatLastSeen(presence.lastSeenAt)}
+              {presence.isOnline
+                ? 'Online'
+                : formatLastSeen(presence.lastSeenAt)}
             </small>
           )}
         </span>
@@ -1567,6 +1922,7 @@ export default function ConversationView({
           const bubbleBackground = own ? '#1D4ED8' : '#164E63';
           const bubbleBorder = own ? '#1E40AF' : '#0E7490';
           const visibleMedia = message.is_deleted ? [] : (message.media || []);
+          const visibleLocation = message.is_deleted ? null : (message.location || null);
           const containsVoiceNote = visibleMedia.some(
             (media) => String(media.media_type).toUpperCase() === 'AUDIO',
           );
@@ -1596,9 +1952,16 @@ export default function ConversationView({
               <button type="button" onClick={(event) => { event.stopPropagation(); beginReply(message); }}>
                 <Reply size={15} aria-hidden="true" /> Reply
               </button>
-              <button type="button" onClick={(event) => { event.stopPropagation(); openForwardDialog(message); }}>
-                <ForwardIcon size={15} aria-hidden="true" /> Forward
-              </button>
+              {!message.location && (
+                <button type="button" onClick={(event) => { event.stopPropagation(); openForwardDialog(message); }}>
+                  <ForwardIcon size={15} aria-hidden="true" /> Forward
+                </button>
+              )}
+              {own && message.content?.trim() && !message.location && (
+                <button type="button" onClick={(event) => { event.stopPropagation(); beginEdit(message); }}>
+                  <Pencil size={15} aria-hidden="true" /> Edit
+                </button>
+              )}
               {own && (
                 <button type="button" className="delete-action" onClick={(event) => { event.stopPropagation(); void deleteMessage(message); }}>
                   <Trash2 size={15} aria-hidden="true" /> Delete
@@ -1682,9 +2045,112 @@ export default function ConversationView({
                   <p style={{ margin: 0, color: '#FFFFFF', fontStyle: 'italic' }}>This message was deleted.</p>
                 ) : (
                   <>
-                    {message.content?.trim() ? (
+                    {editingMessage?.message_id === message.message_id ? (
+                      <div style={{ display: 'grid', gap: 8, marginTop: 4 }}>
+                        <textarea
+                          value={editContent}
+                          onChange={(event) => setEditContent(event.target.value)}
+                          maxLength={10000}
+                          rows={3}
+                          aria-label="Edit message"
+                          autoFocus
+                          style={{ width: '100%', minWidth: 220, boxSizing: 'border-box', resize: 'vertical', padding: 9, borderRadius: 9, border: '1px solid rgba(255,255,255,.4)', background: 'rgba(15,23,42,.35)', color: '#fff', font: 'inherit' }}
+                        />
+                        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 7 }}>
+                          <button type="button" onClick={cancelEdit} disabled={savingEdit} style={{ display: 'inline-flex', alignItems: 'center', gap: 5, borderRadius: 8, padding: '6px 9px' }}>
+                            <XCircle size={14} /> Cancel
+                          </button>
+                          <button type="button" onClick={() => void saveEditedMessage()} disabled={savingEdit || !editContent.trim()} style={{ display: 'inline-flex', alignItems: 'center', gap: 5, borderRadius: 8, padding: '6px 9px' }}>
+                            <Check size={14} /> {savingEdit ? 'Saving…' : 'Save'}
+                          </button>
+                        </div>
+                      </div>
+                    ) : message.content?.trim() && !visibleLocation ? (
                       <p style={{ margin: 0, whiteSpace: 'pre-wrap', color: '#FFFFFF' }}>{message.content}</p>
                     ) : null}
+                    {visibleLocation && (
+                      <div
+                        className="message-location-card"
+                        style={{
+                          display: 'grid',
+                          gap: 8,
+                          minWidth: 210,
+                          marginTop: 4,
+                          padding: 11,
+                          borderRadius: 12,
+                          background: 'rgba(15,23,42,.22)',
+                          border: '1px solid rgba(255,255,255,.22)',
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                          {visibleLocation.location_type === 'LIVE'
+                            ? <Navigation size={19} aria-hidden="true" />
+                            : <MapPin size={19} aria-hidden="true" />}
+                          <div style={{ minWidth: 0 }}>
+                            <strong style={{ display: 'block', fontSize: 13 }}>
+                              {visibleLocation.location_type === 'LIVE' ? 'Live location' : 'Shared current location'}
+                            </strong>
+                            <small style={{ display: 'block', opacity: .82 }}>
+                              {visibleLocation.location_type === 'LIVE'
+                                ? visibleLocation.is_active
+                                  ? `Live updates · ${formatLocationExpiry(visibleLocation.expires_at)}`
+                                  : 'Live sharing has ended'
+                                : 'One-time location · available for 24 hours'}
+                            </small>
+                          </div>
+                        </div>
+                        {visibleLocation.latitude !== null && visibleLocation.longitude !== null ? (
+                          <>
+                            <a
+                              href={`https://www.google.com/maps?q=${encodeURIComponent(`${visibleLocation.latitude},${visibleLocation.longitude}`)}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                gap: 6,
+                                minHeight: 36,
+                                padding: '0 10px',
+                                borderRadius: 8,
+                                color: '#0F172A',
+                                background: '#FFFFFF',
+                                textDecoration: 'none',
+                                fontSize: 12,
+                                fontWeight: 700,
+                              }}
+                            >
+                              <MapPin size={14} aria-hidden="true" /> View on map
+                            </a>
+                            {visibleLocation.accuracy_meters != null && (
+                              <small style={{ opacity: .76 }}>
+                                Accuracy approx. {Math.round(Number(visibleLocation.accuracy_meters))} m
+                              </small>
+                            )}
+                          </>
+                        ) : (
+                          <small style={{ opacity: .82 }}>This location is no longer available.</small>
+                        )}
+                        {own && visibleLocation.location_type === 'LIVE' && visibleLocation.is_active && (
+                          <button
+                            type="button"
+                            onClick={(event) => { event.stopPropagation(); void stopLiveLocation(visibleLocation.location_id); }}
+                            style={{
+                              justifySelf: 'start',
+                              minHeight: 32,
+                              padding: '0 10px',
+                              borderRadius: 8,
+                              border: '1px solid rgba(255,255,255,.45)',
+                              background: 'rgba(127,29,29,.72)',
+                              color: '#FFFFFF',
+                              fontSize: 12,
+                            }}
+                          >
+                            Stop sharing
+                          </button>
+                        )}
+                      </div>
+                    )}
                     {visibleMedia.length > 0 && (
                       <div style={{ display: 'grid', gap: 8 }}>
                         {visibleMedia.map((media) => <MessageAttachment key={media.media_id} media={media} />)}
@@ -1730,6 +2196,42 @@ export default function ConversationView({
             </div>
           );
         })}
+        {participant.can_send && presence.activity && (
+          <div
+            role="status"
+            aria-live="polite"
+            style={{
+              alignSelf: 'flex-start',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 8,
+              maxWidth: 'min(92%, 420px)',
+              margin: '2px 0 4px',
+              padding: '9px 13px',
+              borderRadius: 14,
+              color: 'var(--text, #e2e8f0)',
+              background: 'var(--surface-secondary, #1e293b)',
+              border: '1px solid var(--border, #334155)',
+              fontSize: 12,
+            }}
+          >
+            {presence.activity === 'RECORDING'
+              ? <Mic size={15} aria-hidden="true" />
+              : presence.activity === 'ATTACHING'
+                ? <Paperclip size={15} aria-hidden="true" />
+                : <span aria-hidden="true" style={{ letterSpacing: 2, fontWeight: 800 }}>•••</span>}
+            <span>
+              {presence.activity === 'TYPING'
+                ? `${participant.other_name} is typing…`
+                : presence.activity === 'RECORDING'
+                  ? `${participant.other_name} is recording a voice note…`
+                  : `${participant.other_name} is attaching a file…`}
+            </span>
+            {presence.activity === 'ATTACHING' && presence.progress !== null && (
+              <span style={{ opacity: .8 }}>{presence.progress}%</span>
+            )}
+          </div>
+        )}
       </div>
 
       <form
@@ -2053,8 +2555,11 @@ export default function ConversationView({
                 />
                 <button
                   type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  disabled={!participant.can_send || sending || requestingMicrophone || pendingFiles.length >= MAX_MESSAGE_ATTACHMENTS}
+                  onClick={() => {
+                    setAttachmentMenuOpen((open) => !open);
+                    setLiveLocationDurationMenuOpen(false);
+                  }}
+                  disabled={!participant.can_send || sending || requestingMicrophone}
                   aria-label="Attach files"
                   title={`Attach files (up to ${MAX_MESSAGE_ATTACHMENTS}, 15 MB each)`}
                   style={{
@@ -2074,12 +2579,68 @@ export default function ConversationView({
                     color: 'var(--text, #f1f5f9)',
                     border: '1px solid var(--border, #334155)',
                     boxShadow: 'none',
-                    opacity: !participant.can_send || sending || requestingMicrophone || pendingFiles.length >= MAX_MESSAGE_ATTACHMENTS ? 0.55 : 1,
-                    cursor: !participant.can_send || sending || requestingMicrophone || pendingFiles.length >= MAX_MESSAGE_ATTACHMENTS ? 'not-allowed' : 'pointer',
+                    opacity: !participant.can_send || sending || requestingMicrophone ? 0.55 : 1,
+                    cursor: !participant.can_send || sending || requestingMicrophone ? 'not-allowed' : 'pointer',
                   }}
                 >
                   <Paperclip aria-hidden="true" size={18} />
                 </button>
+                {attachmentMenuOpen && (
+                  <div
+                    role="menu"
+                    aria-label="Message attachments"
+                    style={{
+                      position: 'absolute',
+                      zIndex: 20,
+                      left: 0,
+                      bottom: 'calc(100% + 8px)',
+                      width: 'min(270px, calc(100vw - 48px))',
+                      padding: 8,
+                      display: 'grid',
+                      gap: 5,
+                      borderRadius: 13,
+                      border: '1px solid var(--border, #334155)',
+                      background: 'var(--surface, #111827)',
+                      boxShadow: '0 14px 35px rgba(0,0,0,.3)',
+                    }}
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => { setAttachmentMenuOpen(false); fileInputRef.current?.click(); }}
+                      disabled={pendingFiles.length >= MAX_MESSAGE_ATTACHMENTS}
+                      style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 42, padding: '0 10px', border: 0, borderRadius: 8, textAlign: 'left', background: 'transparent', color: 'var(--text, #f1f5f9)', opacity: pendingFiles.length >= MAX_MESSAGE_ATTACHMENTS ? .5 : 1 }}
+                    >
+                      <Paperclip size={17} /> Photos & files
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={locationBusy}
+                      onClick={() => void createLocationMessage('CURRENT')}
+                      style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 42, padding: '0 10px', border: 0, borderRadius: 8, textAlign: 'left', background: 'transparent', color: 'var(--text, #f1f5f9)', opacity: locationBusy ? .6 : 1 }}
+                    >
+                      <MapPin size={17} /> {locationBusy ? 'Getting location…' : 'Share current location'}
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={locationBusy}
+                      onClick={() => setLiveLocationDurationMenuOpen((open) => !open)}
+                      style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 42, padding: '0 10px', border: 0, borderRadius: 8, textAlign: 'left', background: 'transparent', color: 'var(--text, #f1f5f9)', opacity: locationBusy ? .6 : 1 }}
+                    >
+                      <Navigation size={17} /> Share live location
+                    </button>
+                    {liveLocationDurationMenuOpen && (
+                      <div style={{ display: 'grid', gap: 4, padding: '5px 6px 4px 34px' }}>
+                        <small style={{ color: 'var(--text-muted, #94a3b8)', padding: '0 4px 3px' }}>Choose duration</small>
+                        <button type="button" onClick={() => void createLocationMessage('LIVE', 15)} disabled={locationBusy} style={{ minHeight: 34, border: 0, borderRadius: 7, textAlign: 'left', padding: '0 8px', background: 'var(--surface-secondary, #1e293b)', color: 'var(--text, #f1f5f9)' }}>15 minutes</button>
+                        <button type="button" onClick={() => void createLocationMessage('LIVE', 60)} disabled={locationBusy} style={{ minHeight: 34, border: 0, borderRadius: 7, textAlign: 'left', padding: '0 8px', background: 'var(--surface-secondary, #1e293b)', color: 'var(--text, #f1f5f9)' }}>1 hour</button>
+                        <button type="button" onClick={() => void createLocationMessage('LIVE', 480)} disabled={locationBusy} style={{ minHeight: 34, border: 0, borderRadius: 7, textAlign: 'left', padding: '0 8px', background: 'var(--surface-secondary, #1e293b)', color: 'var(--text, #f1f5f9)' }}>8 hours</button>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
                 <button
