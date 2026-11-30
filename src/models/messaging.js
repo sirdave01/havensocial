@@ -186,111 +186,95 @@ export async function searchDirectMessageUsers(viewerId, rawQuery, limit = 20) {
 /** Return the current user's direct-message inbox. */
 
 export async function getDirectConversationInbox(userId, limit = 50) {
-
   const safeLimit = clampLimit(limit, 50);
 
   const result = await db.query(
-
     `SELECT
-
        c.conversation_id::text AS conversation_id,
-
        c.updated_at,
-
        other.users_id::text AS other_user_id,
-
        other.bhid_sub AS other_sub,
-
        COALESCE(NULLIF(BTRIM(profile.name), ''), 'HavenSocial user') AS other_name,
-
        profile.preferred_username AS other_username,
-
        profile.picture AS other_picture,
-
        mine.is_muted,
-
-       CASE WHEN latest.is_deleted THEN 'This message was deleted.' ELSE latest.content END AS last_message_content,
-
+       CASE
+         WHEN latest.message_id IS NULL THEN 'Start a conversation'
+         WHEN latest.is_deleted THEN 'This message was deleted.'
+         WHEN latest.is_forwarded AND NULLIF(BTRIM(latest.content), '') IS NOT NULL
+           THEN '↪ ' || latest.content
+         WHEN NULLIF(BTRIM(latest.content), '') IS NOT NULL THEN latest.content
+         WHEN COALESCE(latest_media.media_count, 0) > 1
+           THEN '📎 ' || latest_media.media_count::text || ' attachments'
+         WHEN latest_media.first_media_type = 'AUDIO' THEN '🎤 Voice note'
+         WHEN latest_media.first_media_type = 'IMAGE' THEN '📷 Photo'
+         WHEN latest_media.first_media_type = 'GIF' THEN 'GIF'
+         WHEN latest_media.first_media_type = 'VIDEO' THEN '🎬 Video'
+         WHEN latest_media.first_media_type = 'FILE'
+           THEN '📎 ' || COALESCE(NULLIF(latest_media.first_file_name, ''), 'Document')
+         ELSE 'Start a conversation'
+       END AS last_message_content,
+       latest.message_id::text AS last_message_id,
+       latest.is_forwarded AS last_message_is_forwarded,
        latest.created_at AS last_message_at,
-
        latest.sender_id::text AS last_message_sender_id,
-
+       latest_media.first_media_type AS last_message_media_type,
+       latest_media.first_file_name AS last_message_file_name,
+       latest_media.first_media_url AS last_message_media_url,
+       COALESCE(latest_media.media_count, 0)::int AS last_message_media_count,
        COALESCE(unread.unread_count, 0)::int AS unread_count
-
      FROM conversation_participants mine
-
      JOIN conversations c
-
        ON c.conversation_id = mine.conversation_id
-
       AND c.conversation_type = 'DIRECT'
-
      JOIN conversation_participants theirs
-
        ON theirs.conversation_id = c.conversation_id
-
       AND theirs.user_id <> mine.user_id
-
      JOIN users other
-
        ON other.users_id = theirs.user_id
-
      LEFT JOIN bhid_profile_cache profile
-
        ON profile.bhid_sub = other.bhid_sub
-
      LEFT JOIN LATERAL (
-
-       SELECT m.content, m.created_at, m.sender_id, m.is_deleted
-
+       SELECT
+         m.message_id,
+         m.content,
+         m.created_at,
+         m.sender_id,
+         m.is_deleted,
+         m.is_forwarded
        FROM messages m
-
        WHERE m.conversation_id = c.conversation_id
-
        ORDER BY m.message_id DESC
-
        LIMIT 1
-
      ) latest ON TRUE
-
      LEFT JOIN LATERAL (
-
+       SELECT
+         COUNT(*)::int AS media_count,
+         (ARRAY_AGG(mm.media_type ORDER BY mm.media_id))[1] AS first_media_type,
+         (ARRAY_AGG(mm.file_name ORDER BY mm.media_id))[1] AS first_file_name,
+         (ARRAY_AGG(mm.media_url ORDER BY mm.media_id))[1] AS first_media_url
+       FROM message_media mm
+       WHERE mm.message_id = latest.message_id
+     ) latest_media ON TRUE
+     LEFT JOIN LATERAL (
        SELECT COUNT(*) AS unread_count
-
        FROM messages m
-
        WHERE m.conversation_id = c.conversation_id
-
          AND m.sender_id <> mine.user_id
-
          AND m.is_deleted = FALSE
-
          AND m.created_at > COALESCE(mine.last_read_at, mine.joined_at)
-
      ) unread ON TRUE
-
      WHERE mine.user_id = $1
-
        AND mine.is_archived = FALSE
-
        AND (SELECT COUNT(*) FROM conversation_participants all_members
-
             WHERE all_members.conversation_id = c.conversation_id) = 2
-
      ORDER BY c.updated_at DESC, c.conversation_id DESC
-
      LIMIT $2`,
-
     [userId, safeLimit],
-
   );
 
-
-
   return result.rows;
-
 }
-
 
 
 /** Create a direct conversation or return the existing one for this pair. */
@@ -584,6 +568,7 @@ export async function getDirectConversationMessages(conversationId, userId, befo
        m.reply_to_message_id::text AS reply_to_message_id,
        m.is_edited,
        m.is_deleted,
+       m.is_forwarded,
        m.created_at,
        m.updated_at
      FROM messages m
@@ -699,6 +684,60 @@ export async function getDirectConversationMessages(conversationId, userId, befo
   return { conversation, messages, hasMore };
 }
 
+/**
+ * Retrieve one non-deleted message and its private media for a permitted forward.
+ * Only an existing participant in the source direct conversation can forward it.
+ */
+export async function getDirectMessageForForward(conversationId, messageId, userId) {
+  const safeConversationId = normalizeId(conversationId);
+  const safeMessageId = normalizeId(messageId);
+  if (!safeConversationId || !safeMessageId) return null;
+
+  const result = await db.query(
+    `SELECT
+       m.message_id::text AS message_id,
+       m.conversation_id::text AS conversation_id,
+       m.sender_id::text AS sender_id,
+       m.content,
+       m.is_deleted,
+       m.is_forwarded
+     FROM messages m
+     JOIN conversations c
+       ON c.conversation_id = m.conversation_id
+      AND c.conversation_type = 'DIRECT'
+     JOIN conversation_participants cp
+       ON cp.conversation_id = c.conversation_id
+      AND cp.user_id = $3
+     WHERE m.message_id = $2
+       AND m.conversation_id = $1
+       AND m.is_deleted = FALSE
+       AND (SELECT COUNT(*) FROM conversation_participants member
+            WHERE member.conversation_id = c.conversation_id) = 2
+     LIMIT 1`,
+    [safeConversationId, safeMessageId, userId],
+  );
+
+  const message = result.rows[0];
+  if (!message) return null;
+
+  const mediaResult = await db.query(
+    `SELECT
+       storage_key,
+       media_type,
+       mime_type,
+       file_size::text AS file_size,
+       file_name
+     FROM message_media
+     WHERE message_id = $1
+     ORDER BY media_id ASC`,
+    [safeMessageId],
+  );
+
+  message.media = mediaResult.rows;
+  return message;
+}
+
+
 /** Resolve an attachment only when the requesting user belongs to its direct conversation. */
 export async function getDirectMessageMediaForUser(mediaId, userId) {
   const safeMediaId = normalizeId(mediaId);
@@ -738,8 +777,9 @@ export async function getDirectMessageMediaForUser(mediaId, userId) {
 /**
  * Send a text message, an attachment-only message, or a message with attachments.
  * @param {string | null} [rawReplyToMessageId=null] Optional message ID being replied to.
+ * @param {boolean} [rawIsForwarded=false] Whether this message was forwarded from another conversation.
  */
-export async function sendDirectMessage(conversationId, senderId, rawContent, rawAttachments = [], rawReplyToMessageId = null) {
+export async function sendDirectMessage(conversationId, senderId, rawContent, rawAttachments = [], rawReplyToMessageId = null, rawIsForwarded = false) {
   const safeConversationId = normalizeId(conversationId);
   if (!safeConversationId) throw new Error('INVALID_CONVERSATION');
 
@@ -809,14 +849,16 @@ export async function sendDirectMessage(conversationId, senderId, rawContent, ra
     }
 
     const inserted = await client.query(
-      `INSERT INTO messages (conversation_id, sender_id, content, reply_to_message_id)
-       VALUES ($1, $2, $3, $4)
+      `INSERT INTO messages (
+         conversation_id, sender_id, content, reply_to_message_id, is_forwarded
+       )
+       VALUES ($1, $2, $3, $4, $5)
        RETURNING message_id::text AS message_id,
                  conversation_id::text AS conversation_id,
                  sender_id::text AS sender_id,
                  content, reply_to_message_id::text AS reply_to_message_id,
-                 is_edited, is_deleted, created_at, updated_at`,
-      [safeConversationId, senderId, content, replyToMessageId],
+                 is_edited, is_deleted, is_forwarded, created_at, updated_at`,
+      [safeConversationId, senderId, content, replyToMessageId, Boolean(rawIsForwarded)],
     );
 
     const messageId = inserted.rows[0].message_id;

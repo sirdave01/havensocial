@@ -4,6 +4,7 @@ import Link from 'next/link';
 import {
   ChevronDown,
   FileText,
+  Forward as ForwardIcon,
   Image as ImageIcon,
   Mic,
   Pause,
@@ -64,6 +65,7 @@ type MessageItem = {
   reply_to_message_id: string | null;
   is_edited: boolean;
   is_deleted: boolean;
+  is_forwarded?: boolean;
   created_at: string | Date;
   updated_at: string | Date;
   media?: MessageMediaItem[];
@@ -83,6 +85,13 @@ type ConversationPresence = {
   isOnline: boolean;
   isTyping: boolean;
   lastSeenAt: string | null;
+};
+
+type ForwardRecipient = {
+  bhid_sub: string;
+  name: string;
+  preferred_username: string | null;
+  picture: string | null;
 };
 
 type PendingAttachment = {
@@ -541,12 +550,20 @@ export default function ConversationView({
   const [selectedMessageId, setSelectedMessageId] = useState<string | null>(null);
   const [openMessageMenuId, setOpenMessageMenuId] = useState<string | null>(null);
   const [reactionBusyMessageId, setReactionBusyMessageId] = useState<string | null>(null);
+  const [forwardingMessage, setForwardingMessage] = useState<MessageItem | null>(null);
+  const [forwardRecipientQuery, setForwardRecipientQuery] = useState('');
+  const [forwardRecipients, setForwardRecipients] = useState<ForwardRecipient[]>([]);
+  const [forwardSearchLoading, setForwardSearchLoading] = useState(false);
+  const [forwardSending, setForwardSending] = useState(false);
+  const [forwardError, setForwardError] = useState('');
+  const [forwardNotice, setForwardNotice] = useState('');
   const [presence, setPresence] = useState<ConversationPresence>({
     isOnline: false,
     isTyping: false,
     lastSeenAt: null,
   });
-  const bottomRef = useRef<HTMLDivElement>(null);
+  const messagesContainerRef = useRef<HTMLDivElement>(null);
+  const pendingScrollAdjustmentRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
   const messageInputRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const touchStartRef = useRef<{ x: number; y: number; messageId: string } | null>(null);
@@ -732,6 +749,49 @@ export default function ConversationView({
     }
   }
 
+  function openForwardDialog(message: MessageItem) {
+    if (message.is_deleted || !participant.can_send) return;
+    setForwardingMessage(message);
+    setForwardRecipientQuery('');
+    setForwardRecipients([]);
+    setForwardError('');
+    setForwardNotice('');
+    setSelectedMessageId(null);
+    setOpenMessageMenuId(null);
+  }
+
+  async function forwardMessageTo(recipient: ForwardRecipient) {
+    if (!forwardingMessage || forwardSending) return;
+    setForwardSending(true);
+    setForwardError('');
+    try {
+      const response = await fetch(
+        `/api/messages/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(forwardingMessage.message_id)}/forward`,
+        {
+          method: 'POST',
+          credentials: 'same-origin',
+          cache: 'no-store',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ recipientSub: recipient.bhid_sub }),
+        },
+      );
+      const payload = await readJson<{ message?: string; conversationId?: string }>(response);
+      if (!response.ok) {
+        throw new Error(payload?.message || 'This message could not be forwarded.');
+      }
+
+      setForwardNotice(`Message forwarded to ${recipient.name}.`);
+      setForwardingMessage(null);
+      setForwardRecipientQuery('');
+      setForwardRecipients([]);
+      window.dispatchEvent(new Event('havensocial:messages-updated'));
+    } catch (caught) {
+      setForwardError(caught instanceof Error ? caught.message : 'This message could not be forwarded.');
+    } finally {
+      setForwardSending(false);
+    }
+  }
+
   async function deleteMessage(message: MessageItem) {
     if (String(message.sender_id) !== String(viewerId)) return;
     const confirmed = window.confirm('Delete this message for everyone in this conversation?');
@@ -758,7 +818,18 @@ export default function ConversationView({
   }
 
   function scrollToMessage(messageId: string) {
-    document.getElementById(`message-${messageId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    const container = messagesContainerRef.current;
+    const target = document.getElementById(`message-${messageId}`);
+    if (!container || !target) return;
+
+    const targetTop =
+      target.getBoundingClientRect().top -
+      container.getBoundingClientRect().top +
+      container.scrollTop;
+    container.scrollTo({
+      top: Math.max(0, targetTop - container.clientHeight / 2),
+      behavior: 'smooth',
+    });
   }
 
   const refreshMessages = useCallback(async () => {
@@ -840,8 +911,62 @@ export default function ConversationView({
   }, [participant.can_send, queueTypingState, refreshPresence]);
 
   useEffect(() => {
+    if (!forwardingMessage) return;
+
+    const query = forwardRecipientQuery.trim();
+    if (query.length < 2) {
+      setForwardRecipients([]);
+      setForwardSearchLoading(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(async () => {
+      setForwardSearchLoading(true);
+      try {
+        const response = await fetch(
+          `/api/messages/forward/recipients?q=${encodeURIComponent(query)}`,
+          {
+            credentials: 'same-origin',
+            cache: 'no-store',
+            signal: controller.signal,
+          },
+        );
+        const payload = await readJson<{ recipients?: ForwardRecipient[]; message?: string }>(response);
+        if (!response.ok) throw new Error(payload?.message || 'Recipients could not be searched.');
+        setForwardRecipients(Array.isArray(payload?.recipients) ? payload.recipients : []);
+        setForwardError('');
+      } catch (caught) {
+        if (!(caught instanceof Error && caught.name === 'AbortError')) {
+          setForwardError(caught instanceof Error ? caught.message : 'Recipients could not be searched.');
+        }
+      } finally {
+        if (!controller.signal.aborted) setForwardSearchLoading(false);
+      }
+    }, 250);
+
+    return () => {
+      window.clearTimeout(timeoutId);
+      controller.abort();
+    };
+  }, [forwardRecipientQuery, forwardingMessage]);
+
+  useEffect(() => {
+    const container = messagesContainerRef.current;
+    if (!container) return;
+
+    const adjustment = pendingScrollAdjustmentRef.current;
+    if (adjustment) {
+      container.scrollTop =
+        adjustment.scrollTop + (container.scrollHeight - adjustment.scrollHeight);
+      pendingScrollAdjustmentRef.current = null;
+      return;
+    }
+
+    // Scroll only the message panel. scrollIntoView() can move the whole
+    // document and pull the composer/footer out of their expected positions.
     if (isNearBottom.current) {
-      bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+      container.scrollTo({ top: container.scrollHeight, behavior: 'smooth' });
     }
   }, [messages]);
 
@@ -1261,6 +1386,10 @@ export default function ConversationView({
     if (!oldest || loadingOlder) return;
 
     setLoadingOlder(true);
+    const messagePanel = messagesContainerRef.current;
+    const previousScroll = messagePanel
+      ? { scrollHeight: messagePanel.scrollHeight, scrollTop: messagePanel.scrollTop }
+      : null;
     try {
       const response = await fetch(
         `/api/messages/conversations/${encodeURIComponent(conversationId)}/messages?before=${encodeURIComponent(oldest)}`,
@@ -1274,6 +1403,7 @@ export default function ConversationView({
       const older = Array.isArray(payload.messages)
         ? payload.messages as MessageItem[]
         : [];
+      if (previousScroll) pendingScrollAdjustmentRef.current = previousScroll;
       setMessages((current) => {
         const known = new Set(current.map((message) => message.message_id));
         return [
@@ -1298,13 +1428,19 @@ export default function ConversationView({
 
   return (
     <section
-      className="feed-item"
+      className="conversation-shell feed-item"
       style={{
         width: '100%',
         maxWidth: 820,
+        height: 'calc(100dvh - 240px)',
+        minHeight: 360,
+        maxHeight: 960,
         margin: '0 auto',
         padding: 0,
         overflow: 'hidden',
+        display: 'flex',
+        flexDirection: 'column',
+        boxSizing: 'border-box',
       }}
     >
       <header
@@ -1314,6 +1450,7 @@ export default function ConversationView({
           gap: 12,
           padding: 16,
           borderBottom: '1px solid var(--border, #ddd)',
+          flex: '0 0 auto',
         }}
       >
         <Link
@@ -1375,6 +1512,7 @@ export default function ConversationView({
           style={{
             padding: '10px 16px',
             margin: 0,
+            flex: '0 0 auto',
             background: 'var(--notification-unread-background, rgba(37,99,235,.06))',
           }}
         >
@@ -1383,6 +1521,7 @@ export default function ConversationView({
       )}
 
       <div
+        ref={messagesContainerRef}
         aria-label="Conversation messages"
         onScroll={(event) => {
           const element = event.currentTarget;
@@ -1390,9 +1529,12 @@ export default function ConversationView({
             element.scrollHeight - element.scrollTop - element.clientHeight < 100;
         }}
         style={{
-          minHeight: 300,
-          maxHeight: '60vh',
+          flex: '1 1 auto',
+          minHeight: 0,
+          maxHeight: 'none',
           overflowY: 'auto',
+          overscrollBehavior: 'contain',
+          WebkitOverflowScrolling: 'touch',
           padding: 16,
           display: 'flex',
           flexDirection: 'column',
@@ -1454,6 +1596,9 @@ export default function ConversationView({
               <button type="button" onClick={(event) => { event.stopPropagation(); beginReply(message); }}>
                 <Reply size={15} aria-hidden="true" /> Reply
               </button>
+              <button type="button" onClick={(event) => { event.stopPropagation(); openForwardDialog(message); }}>
+                <ForwardIcon size={15} aria-hidden="true" /> Forward
+              </button>
               {own && (
                 <button type="button" className="delete-action" onClick={(event) => { event.stopPropagation(); void deleteMessage(message); }}>
                   <Trash2 size={15} aria-hidden="true" /> Delete
@@ -1514,6 +1659,12 @@ export default function ConversationView({
                   <strong style={{ display: 'block', fontSize: 12, marginBottom: 4, color: '#FFFFFF' }}>
                     {message.sender_name}
                   </strong>
+                )}
+
+                {!message.is_deleted && message.is_forwarded && (
+                  <small style={{ display: 'flex', alignItems: 'center', gap: 5, marginBottom: 6, opacity: 0.78, fontStyle: 'italic' }}>
+                    <ForwardIcon size={12} aria-hidden="true" /> Forwarded
+                  </small>
                 )}
 
                 {!message.is_deleted && message.reply_to_message_id && (
@@ -1579,7 +1730,6 @@ export default function ConversationView({
             </div>
           );
         })}
-        <div ref={bottomRef} />
       </div>
 
       <form
@@ -1590,6 +1740,8 @@ export default function ConversationView({
           gap: 10,
           padding: 12,
           borderTop: '1px solid var(--border, #ddd)',
+          flex: '0 0 auto',
+          minWidth: 0,
         }}
       >
         {isRecording || requestingMicrophone ? (
@@ -1995,6 +2147,88 @@ export default function ConversationView({
           {error}
         </p>
       )}
+      {forwardNotice && (
+        <p role="status" style={{ padding: '0 12px 10px', margin: 0, color: '#22c55e', fontSize: 13 }}>
+          {forwardNotice}
+        </p>
+      )}
+
+      {forwardingMessage && (
+        <div
+          className="forward-overlay"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget && !forwardSending) {
+              setForwardingMessage(null);
+              setForwardError('');
+            }
+          }}
+        >
+          <section
+            className="forward-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="forward-message-title"
+          >
+            <div className="forward-dialog-header">
+              <div>
+                <h2 id="forward-message-title">Forward message</h2>
+                <p>
+                  {forwardingMessage.content?.trim()
+                    || (forwardingMessage.media?.some((item) => item.media_type === 'AUDIO')
+                      ? 'Voice note'
+                      : 'Attachment')}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => { setForwardingMessage(null); setForwardError(''); }}
+                disabled={forwardSending}
+                aria-label="Close forwarding dialog"
+                className="forward-close"
+              >
+                <X size={18} aria-hidden="true" />
+              </button>
+            </div>
+            <input
+              type="search"
+              value={forwardRecipientQuery}
+              onChange={(event) => setForwardRecipientQuery(event.target.value)}
+              placeholder="Search people by name or username…"
+              aria-label="Search recipients"
+              autoFocus
+            />
+            {forwardError && <p role="alert" className="forward-error">{forwardError}</p>}
+            <div className="forward-recipient-list" aria-live="polite">
+              {forwardSearchLoading ? (
+                <p className="forward-empty">Searching…</p>
+              ) : forwardRecipientQuery.trim().length < 2 ? (
+                <p className="forward-empty">Enter at least 2 characters to search.</p>
+              ) : forwardRecipients.length === 0 ? (
+                <p className="forward-empty">No available recipients found.</p>
+              ) : (
+                forwardRecipients.map((recipient) => (
+                  <button
+                    key={recipient.bhid_sub}
+                    type="button"
+                    className="forward-recipient"
+                    onClick={() => void forwardMessageTo(recipient)}
+                    disabled={forwardSending}
+                  >
+                    <IdentityAvatar src={recipient.picture ?? undefined} className="profile-avatar-small" />
+                    <span>
+                      <strong>{recipient.name}</strong>
+                      {recipient.preferred_username && <small>@{recipient.preferred_username}</small>}
+                    </span>
+                    <ForwardIcon size={17} aria-hidden="true" />
+                  </button>
+                ))
+              )}
+            </div>
+            {forwardSending && <p className="forward-empty">Forwarding message and copying private attachments…</p>}
+          </section>
+        </div>
+      )}
       <style jsx>{`
         .message-row { position: relative; display: flex; flex-direction: column; gap: 6px; width: 100%; }
         .message-row-own { align-items: flex-end; }
@@ -2013,6 +2247,21 @@ export default function ConversationView({
         .reaction-chip { display: inline-flex; align-items: center; gap: 4px; min-height: 25px; padding: 1px 7px; border: 1px solid rgba(255,255,255,.3); border-radius: 999px; background: rgba(15,23,42,.22); color: #fff; font-size: 13px; box-shadow: none; }
         .reaction-chip-active { border-color: #93c5fd; background: rgba(147,197,253,.25); }
         .reaction-chip small { font-size: 11px; }
+        .forward-overlay { position: fixed; inset: 0; z-index: 1200; display: grid; place-items: center; padding: 18px; background: rgba(2,6,23,.68); }
+        .forward-dialog { width: min(100%, 440px); max-height: min(78dvh, 620px); display: flex; flex-direction: column; gap: 13px; padding: 16px; overflow: hidden; border: 1px solid var(--border, #475569); border-radius: 16px; background: var(--surface, #111827); color: var(--text, #f1f5f9); box-shadow: 0 20px 60px rgba(0,0,0,.38); }
+        .forward-dialog-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+        .forward-dialog-header h2 { margin: 0; font-size: 17px; }
+        .forward-dialog-header p { margin: 5px 0 0; max-width: 330px; overflow: hidden; color: var(--text-muted, #94a3b8); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+        .forward-dialog input { width: 100%; min-height: 44px; box-sizing: border-box; padding: 10px 12px; border: 1px solid var(--border, #475569); border-radius: 10px; background: var(--bg, #0a0f1c); color: var(--text, #f1f5f9); font: inherit; }
+        .forward-close { display: grid; place-items: center; width: 34px; min-width: 34px; height: 34px; min-height: 34px; padding: 0; border: 1px solid var(--border, #475569); border-radius: 50%; background: transparent; color: inherit; box-shadow: none; }
+        .forward-recipient-list { min-height: 70px; overflow-y: auto; display: grid; gap: 5px; }
+        .forward-recipient { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 54px; padding: 7px 9px; text-align: left; border: 0; border-radius: 10px; background: transparent; color: inherit; box-shadow: none; }
+        .forward-recipient:hover { background: var(--surface-secondary, rgba(148,163,184,.12)); }
+        .forward-recipient span { flex: 1; min-width: 0; display: grid; gap: 2px; }
+        .forward-recipient strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .forward-recipient small, .forward-empty { color: var(--text-muted, #94a3b8); font-size: 12px; }
+        .forward-empty { padding: 8px 4px; text-align: center; }
+        .forward-error { margin: 0; color: #f87171; font-size: 12px; }
         .reply-quote { width: 100%; margin: 0 0 8px; padding: 7px 9px; display: grid; gap: 2px; text-align: left; border: 0; border-left: 3px solid #93c5fd; border-radius: 7px; background: rgba(15,23,42,.2); color: #fff; box-shadow: none; }
         .reply-quote strong { font-size: 11px; }
         .reply-quote span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; opacity: .85; }
@@ -2022,8 +2271,11 @@ export default function ConversationView({
           .mobile-message-actions { display: none; }
         }
         @media (max-width: 699px) {
+          .conversation-shell { height: calc(100dvh - 170px) !important; min-height: 340px; max-height: none; }
           .desktop-actions-trigger, .desktop-message-menu { display: none !important; }
           .message-bubble { max-width: min(94%, 560px) !important; }
+          .forward-overlay { padding: 10px; align-items: end; }
+          .forward-dialog { max-height: 82dvh; border-radius: 16px 16px 12px 12px; }
         }
       `}</style>
     </section>

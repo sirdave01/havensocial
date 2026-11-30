@@ -462,3 +462,95 @@ export async function readLocalMessageMedia(key: string, conversationId: string 
   }
   return readFile(getLocalMessageFilePath(details));
 }
+
+
+/**
+ * Copies an existing private message attachment into a different direct
+ * conversation's private storage namespace. The caller must first verify
+ * membership in the source conversation and permission to send to the target.
+ *
+ * This deliberately creates a new object/key: the destination recipient must
+ * never gain access by reusing a storage key scoped to the source conversation.
+ */
+export async function copyPrivateMessageMediaForForward(
+  sourceKey: string,
+  sourceConversationId: string | number,
+  targetConversationId: string | number,
+  forwardingUserId: string | number,
+  fileName: string | null | undefined,
+) {
+  const sourceDetails = getMessageMediaKeyDetails(sourceKey);
+  const safeSourceConversationId = normalizeId(sourceConversationId);
+  const safeTargetConversationId = normalizeId(targetConversationId);
+  const safeForwardingUserId = normalizeId(forwardingUserId);
+
+  if (
+    !safeSourceConversationId ||
+    !safeTargetConversationId ||
+    !safeForwardingUserId ||
+    sourceDetails.conversationId !== safeSourceConversationId
+  ) {
+    throw new MessageMediaValidationError('Invalid source or destination attachment context.');
+  }
+
+  let bytes: Uint8Array;
+  if (sourceDetails.storage === 'local') {
+    bytes = await readLocalMessageMedia(sourceKey, safeSourceConversationId);
+  } else {
+    const config = getStorageConfig();
+    const object = await getS3Client().send(new GetObjectCommand({
+      Bucket: config.bucket,
+      Key: sourceKey,
+    }));
+    const body = await object.Body?.transformToByteArray();
+    if (!body) throw new MessageMediaValidationError('The original attachment could not be read.');
+    bytes = body;
+  }
+
+  if (
+    bytes.byteLength < 1 ||
+    bytes.byteLength > MAX_MESSAGE_MEDIA_SIZE ||
+    !hasExpectedSignature(bytes, sourceDetails.contentType)
+  ) {
+    throw new MessageMediaValidationError('The original attachment is invalid or exceeds 15 MB.');
+  }
+
+  const destination = await createMessageMediaUpload(
+    safeTargetConversationId,
+    safeForwardingUserId,
+    sourceDetails.contentType,
+    bytes.byteLength,
+  );
+  const destinationDetails = getMessageMediaKeyDetails(destination.key);
+
+  if (destinationDetails.storage === 'local') {
+    await saveLocalMessageMedia(
+      destination.key,
+      safeTargetConversationId,
+      safeForwardingUserId,
+      sourceDetails.contentType,
+      bytes,
+    );
+  } else {
+    const config = getStorageConfig();
+    await getS3Client().send(new PutObjectCommand({
+      Bucket: config.bucket,
+      Key: destination.key,
+      Body: bytes,
+      ContentType: sourceDetails.contentType,
+    }));
+  }
+
+  const safeName = String(fileName || 'attachment')
+    .replace(/[\\\\/\\r\\n\\u0000-\\u001f\\u007f"]/g, '_')
+    .trim()
+    .slice(0, 180) || 'attachment';
+
+  return {
+    key: destination.key,
+    mediaType: sourceDetails.mediaType,
+    mimeType: sourceDetails.contentType,
+    fileSize: bytes.byteLength,
+    fileName: safeName,
+  };
+}
