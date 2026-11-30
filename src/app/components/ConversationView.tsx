@@ -79,6 +79,12 @@ type OtherParticipant = {
   can_send: boolean;
 };
 
+type ConversationPresence = {
+  isOnline: boolean;
+  isTyping: boolean;
+  lastSeenAt: string | null;
+};
+
 type PendingAttachment = {
   id: string;
   file: File;
@@ -104,6 +110,9 @@ type MessagePostResponse = {
 };
 
 const POLL_INTERVAL_MS = 5_000;
+const PRESENCE_POLL_INTERVAL_MS = 2_000;
+const TYPING_IDLE_TIMEOUT_MS = 3_000;
+const TYPING_REFRESH_INTERVAL_MS = 3_500;
 const QUICK_REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏'] as const;
 const MAX_MESSAGE_ATTACHMENTS = 4;
 const MAX_MESSAGE_MEDIA_SIZE = 15 * 1024 * 1024;
@@ -154,6 +163,28 @@ function formatMessageTime(value: string | Date) {
     hour: 'numeric',
     minute: '2-digit',
   }).format(date);
+}
+
+function formatLastSeen(value: string | Date | null) {
+  if (!value) return 'Offline';
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return 'Offline';
+
+  const now = new Date();
+  const sameDay = date.toDateString() === now.toDateString();
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  const time = new Intl.DateTimeFormat('en-NG', {
+    hour: 'numeric',
+    minute: '2-digit',
+  }).format(date);
+
+  if (sameDay) return `Last seen today at ${time}`;
+  if (date.toDateString() === yesterday.toDateString()) return `Last seen yesterday at ${time}`;
+  return `Last seen ${new Intl.DateTimeFormat('en-NG', {
+    day: 'numeric',
+    month: 'short',
+  }).format(date)} at ${time}`;
 }
 
 function formatFileSize(value: string | number | null | undefined) {
@@ -510,6 +541,11 @@ export default function ConversationView({
   const [selectedMessageId, setSelectedMessageId] = useState<string | null>(null);
   const [openMessageMenuId, setOpenMessageMenuId] = useState<string | null>(null);
   const [reactionBusyMessageId, setReactionBusyMessageId] = useState<string | null>(null);
+  const [presence, setPresence] = useState<ConversationPresence>({
+    isOnline: false,
+    isTyping: false,
+    lastSeenAt: null,
+  });
   const bottomRef = useRef<HTMLDivElement>(null);
   const messageInputRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -522,6 +558,9 @@ export default function ConversationView({
   const keepRecordingRef = useRef(false);
   const recordingElapsedMsRef = useRef(0);
   const recordingSegmentStartedAtRef = useRef(0);
+  const typingIdleTimeoutRef = useRef<number | null>(null);
+  const lastTypingSignalAtRef = useRef(0);
+  const typingRequestQueueRef = useRef<Promise<void>>(Promise.resolve());
   const isNearBottom = useRef(true);
 
 
@@ -548,6 +587,89 @@ export default function ConversationView({
 
     return false;
   }, [conversationId]);
+
+  const postPresence = useCallback(async (update: { typing?: boolean } = {}) => {
+    if (!participant.can_send) return;
+    try {
+      await fetch(
+        `/api/messages/conversations/${encodeURIComponent(conversationId)}/presence`,
+        {
+          method: 'POST',
+          credentials: 'same-origin',
+          cache: 'no-store',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(update),
+        },
+      );
+    } catch {
+      // Presence is best-effort; the server-side expiry prevents stale states.
+    }
+  }, [conversationId, participant.can_send]);
+
+  const queueTypingState = useCallback((typing: boolean) => {
+    typingRequestQueueRef.current = typingRequestQueueRef.current
+      .catch(() => undefined)
+      .then(async () => {
+        await postPresence({ typing });
+      });
+    return typingRequestQueueRef.current;
+  }, [postPresence]);
+
+  const refreshPresence = useCallback(async () => {
+    if (document.visibilityState === 'hidden' || !participant.can_send) return;
+    try {
+      const response = await fetch(
+        `/api/messages/conversations/${encodeURIComponent(conversationId)}/presence`,
+        { credentials: 'same-origin', cache: 'no-store' },
+      );
+      if (!response.ok) return;
+      const payload = await readJson<ConversationPresence>(response);
+      if (!payload) return;
+      setPresence({
+        isOnline: Boolean(payload.isOnline),
+        isTyping: Boolean(payload.isTyping),
+        lastSeenAt: typeof payload.lastSeenAt === 'string' ? payload.lastSeenAt : null,
+      });
+    } catch {
+      // Retain the last known status if a presence poll fails.
+    }
+  }, [conversationId, participant.can_send]);
+
+  function stopTyping() {
+    if (typingIdleTimeoutRef.current !== null) {
+      window.clearTimeout(typingIdleTimeoutRef.current);
+      typingIdleTimeoutRef.current = null;
+    }
+    lastTypingSignalAtRef.current = 0;
+    void queueTypingState(false);
+  }
+
+  function handleMessageInputChange(nextValue: string) {
+    setContent(nextValue);
+    if (!participant.can_send) return;
+
+    if (typingIdleTimeoutRef.current !== null) {
+      window.clearTimeout(typingIdleTimeoutRef.current);
+      typingIdleTimeoutRef.current = null;
+    }
+
+    if (!nextValue.trim()) {
+      stopTyping();
+      return;
+    }
+
+    const now = Date.now();
+    if (now - lastTypingSignalAtRef.current >= TYPING_REFRESH_INTERVAL_MS) {
+      lastTypingSignalAtRef.current = now;
+      void queueTypingState(true);
+    }
+
+    typingIdleTimeoutRef.current = window.setTimeout(() => {
+      typingIdleTimeoutRef.current = null;
+      lastTypingSignalAtRef.current = 0;
+      void queueTypingState(false);
+    }, TYPING_IDLE_TIMEOUT_MS);
+  }
 
   function beginReply(message: MessageItem) {
     if (message.is_deleted || !participant.can_send) return;
@@ -690,6 +812,32 @@ export default function ConversationView({
       document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, [initialMessages, markAsRead, refreshMessages]);
+
+  useEffect(() => {
+    if (!participant.can_send) return;
+
+    const pollPresence = () => void refreshPresence();
+    pollPresence();
+
+    const presenceInterval = window.setInterval(
+      pollPresence,
+      PRESENCE_POLL_INTERVAL_MS,
+    );
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') pollPresence();
+    };
+
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.clearInterval(presenceInterval);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      if (typingIdleTimeoutRef.current !== null) {
+        window.clearTimeout(typingIdleTimeoutRef.current);
+        typingIdleTimeoutRef.current = null;
+      }
+      void queueTypingState(false);
+    };
+  }, [participant.can_send, queueTypingState, refreshPresence]);
 
   useEffect(() => {
     if (isNearBottom.current) {
@@ -1040,6 +1188,7 @@ export default function ConversationView({
     const trimmed = content.trim();
     if ((!trimmed && pendingFiles.length === 0) || sending || isRecording || requestingMicrophone || !participant.can_send) return;
 
+    stopTyping();
     setSending(true);
     setError('');
 
@@ -1181,7 +1330,41 @@ export default function ConversationView({
         <span style={{ minWidth: 0 }}>
           <strong style={{ display: 'block' }}>{participant.other_name}</strong>
           {participant.other_username && (
-            <small>@{participant.other_username}</small>
+            <small style={{ display: 'block' }}>@{participant.other_username}</small>
+          )}
+          {participant.can_send && (
+            <small
+              role="status"
+              aria-live="polite"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 6,
+                marginTop: 2,
+                color: presence.isTyping
+                  ? 'var(--accent, #60a5fa)'
+                  : presence.isOnline
+                    ? '#22c55e'
+                    : 'var(--text-muted, #94a3b8)',
+                fontSize: 11,
+              }}
+            >
+              <span
+                aria-hidden="true"
+                style={{
+                  width: 7,
+                  height: 7,
+                  flex: '0 0 7px',
+                  borderRadius: '50%',
+                  background: presence.isOnline ? '#22c55e' : '#94a3b8',
+                }}
+              />
+              {presence.isTyping
+                ? 'typing…'
+                : presence.isOnline
+                  ? 'Online'
+                  : formatLastSeen(presence.lastSeenAt)}
+            </small>
           )}
         </span>
       </header>
@@ -1683,7 +1866,8 @@ export default function ConversationView({
                 <textarea
                   ref={messageInputRef}
                   value={content}
-                  onChange={(event) => setContent(event.target.value)}
+                  onChange={(event) => handleMessageInputChange(event.target.value)}
+                  onBlur={stopTyping}
                   placeholder={participant.can_send ? 'Write a message…' : 'Messaging unavailable'}
                   aria-label="Message"
                   rows={2}

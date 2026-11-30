@@ -1200,3 +1200,103 @@ export async function getUnreadMessageCount(userId) {
   return Number(result.rows[0]?.count ?? 0);
 
 }
+
+
+/** Refresh the current user's message-presence heartbeat. */
+export async function touchDirectMessagePresence(userId) {
+  const safeUserId = normalizeId(userId);
+  if (!safeUserId) throw new Error('INVALID_USER');
+
+  await db.query(
+    `INSERT INTO message_user_presence (user_id, last_seen_at)
+     VALUES ($1, CURRENT_TIMESTAMP)
+     ON CONFLICT (user_id)
+     DO UPDATE SET last_seen_at = EXCLUDED.last_seen_at`,
+    [safeUserId],
+  );
+  return true;
+}
+
+/** Set or clear the current user's typing state in a direct conversation. */
+export async function setDirectConversationTypingState(conversationId, userId, isTyping) {
+  const safeConversationId = normalizeId(conversationId);
+  const safeUserId = normalizeId(userId);
+  if (!safeConversationId || !safeUserId) throw new Error('INVALID_CONVERSATION');
+
+  const conversation = await getDirectConversationForUser(safeConversationId, safeUserId);
+  if (!conversation) throw new Error('CONVERSATION_NOT_FOUND');
+  if (!conversation.can_send) throw new Error('MESSAGING_BLOCKED');
+
+  if (isTyping) {
+    await db.query(
+      `INSERT INTO message_typing_states (
+         conversation_id, user_id, expires_at, updated_at
+       )
+       VALUES ($1, $2, CURRENT_TIMESTAMP + INTERVAL '8 seconds', CURRENT_TIMESTAMP)
+       ON CONFLICT (conversation_id, user_id)
+       DO UPDATE SET
+         expires_at = EXCLUDED.expires_at,
+         updated_at = CURRENT_TIMESTAMP`,
+      [safeConversationId, safeUserId],
+    );
+  } else {
+    await db.query(
+      `DELETE FROM message_typing_states
+       WHERE conversation_id = $1 AND user_id = $2`,
+      [safeConversationId, safeUserId],
+    );
+  }
+
+  return true;
+}
+
+/** Read the other participant's message presence and non-expired typing state. */
+export async function getDirectConversationPresence(conversationId, userId) {
+  const safeConversationId = normalizeId(conversationId);
+  const safeUserId = normalizeId(userId);
+  if (!safeConversationId || !safeUserId) return null;
+
+  const conversation = await getDirectConversationForUser(safeConversationId, safeUserId);
+  if (!conversation) return null;
+
+  // Do not expose presence details when either participant has blocked the other.
+  if (!conversation.can_send) {
+    return {
+      is_online: false,
+      is_typing: false,
+      last_seen_at: null,
+    };
+  }
+
+  const result = await db.query(
+    `SELECT
+       presence.last_seen_at,
+       COALESCE(
+         presence.last_seen_at >= CURRENT_TIMESTAMP - INTERVAL '75 seconds',
+         FALSE
+       ) AS is_online,
+       EXISTS (
+         SELECT 1
+         FROM message_typing_states typing
+         WHERE typing.conversation_id = $1
+           AND typing.user_id = other.user_id
+           AND typing.expires_at > CURRENT_TIMESTAMP
+       ) AS is_typing
+     FROM conversation_participants other
+     LEFT JOIN message_user_presence presence
+       ON presence.user_id = other.user_id
+     WHERE other.conversation_id = $1
+       AND other.user_id <> $2
+     LIMIT 1`,
+    [safeConversationId, safeUserId],
+  );
+
+  const row = result.rows[0];
+  if (!row) return null;
+
+  return {
+    is_online: Boolean(row.is_online),
+    is_typing: Boolean(row.is_typing),
+    last_seen_at: row.last_seen_at ?? null,
+  };
+}

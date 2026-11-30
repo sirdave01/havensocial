@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 
 import './globals.css';
 import SiteHeader from './components/SiteHeader';
+import MessagePresenceHeartbeat from './components/MessagePresenceHeartbeat';
 
 export const metadata: Metadata = {
   title: 'HavenSocial',
@@ -28,6 +29,9 @@ export default function RootLayout({
       <body>
         <SiteHeader />
 
+        {/* App-wide online presence heartbeat */}
+        <MessagePresenceHeartbeat />
+
         {children}
 
         <footer className="main-footer">
@@ -35,7 +39,6 @@ export default function RootLayout({
             © {new Date().getFullYear()} HavenSocial by ByteHaven Tech Solutions Ltd
           </p>
         </footer>
-
       </body>
     </html>
   );
