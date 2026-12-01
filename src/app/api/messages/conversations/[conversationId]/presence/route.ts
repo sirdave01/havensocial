@@ -18,7 +18,13 @@ export async function GET(_request: Request, { params }: RouteContext) {
   try {
     const presence = await getDirectConversationPresence(conversationId, user.users_id);
     if (!presence) return NextResponse.json({ message: 'Conversation not found.' }, { status: 404, headers: noStore });
-    return NextResponse.json(presence, { headers: noStore });
+    return NextResponse.json({
+      isOnline: presence.is_online,
+      isTyping: presence.is_typing,
+      activity: presence.activity,
+      progress: presence.progress,
+      lastSeenAt: presence.last_seen_at,
+    }, { headers: noStore });
   } catch (error) {
     console.error('Could not load conversation presence:', error);
     return NextResponse.json({ message: 'Presence is temporarily unavailable.' }, { status: 500, headers: noStore });
