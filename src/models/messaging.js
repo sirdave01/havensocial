@@ -556,7 +556,7 @@ export async function getDirectConversationForUser(conversationId, userId) {
 
  * @param {string | number} userId
 
- * @param {string | null} [readThroughMessageId=null]
+ * @param {string | null} [before=null]
 
  * @param {number} [limit=50]
 
