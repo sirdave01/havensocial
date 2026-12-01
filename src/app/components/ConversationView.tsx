@@ -2405,7 +2405,7 @@ export default function ConversationView({
                         letterSpacing: '-2px',
                         fontWeight: 800,
                         color: message.receipt_read_at
-                          ? '#93C5FD'
+                          ? '#A7F3D0'
                           : message.receipt_delivered_at
                             ? 'rgba(255,255,255,.9)'
                             : 'rgba(255,255,255,.72)',
