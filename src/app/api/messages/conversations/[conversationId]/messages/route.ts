@@ -8,6 +8,8 @@ import {
 } from '@/lib/message-media';
 import {
   getDirectConversationMessages,
+  getDirectConversationMessagesAround,
+  searchDirectConversationMessages,
   sendDirectMessage,
 } from '@/models/messaging.js';
 
@@ -19,7 +21,7 @@ export const runtime = 'nodejs';
 
 const MAX_MESSAGE_ATTACHMENTS = 4;
 const MAX_POSTGRES_BIGINT = '9223372036854775807';
-const noStore = { 'Cache-Control': 'no-store' };
+const noStore = { 'Cache-Control': 'private, no-store, max-age=0' };
 
 function isValidBigintId(value: string) {
   return (
@@ -57,9 +59,59 @@ export async function GET(
   }
 
   const url = new URL(request.url);
+  const searchQuery = url.searchParams.get('q');
+  const around = url.searchParams.get('around');
   const before = url.searchParams.get('before');
 
   try {
+    if (searchQuery !== null) {
+      if (searchQuery.length > 100) {
+        return NextResponse.json(
+          { message: 'Search terms must be 100 characters or fewer.' },
+          { status: 400, headers: noStore },
+        );
+      }
+
+      const results = await searchDirectConversationMessages(
+        conversationId,
+        user.users_id,
+        searchQuery,
+        30,
+      );
+      if (!results) {
+        return NextResponse.json(
+          { message: 'Conversation not found.' },
+          { status: 404, headers: noStore },
+        );
+      }
+      return NextResponse.json({ results }, { headers: noStore });
+    }
+
+    if (around !== null) {
+      if (!isValidBigintId(around)) {
+        return NextResponse.json(
+          { message: 'Invalid message ID.' },
+          { status: 400, headers: noStore },
+        );
+      }
+
+      const result = await getDirectConversationMessagesAround(
+        conversationId,
+        user.users_id,
+        around,
+      );
+      if (!result) {
+        return NextResponse.json(
+          { message: 'Message or conversation not found.' },
+          { status: 404, headers: noStore },
+        );
+      }
+      return NextResponse.json(
+        { messages: result.messages, hasMore: result.hasMore },
+        { headers: noStore },
+      );
+    }
+
     const result = await getDirectConversationMessages(
       conversationId,
       user.users_id,

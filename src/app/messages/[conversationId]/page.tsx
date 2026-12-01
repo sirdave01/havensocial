@@ -1,11 +1,20 @@
 import { notFound } from 'next/navigation';
 
 import { requireLinkedUser } from '@/lib/linked-user';
-import {
-  getDirectConversationMessages,
-  markDirectConversationRead,
-} from '@/models/messaging.js';
+import { getDirectConversationMessages } from '@/models/messaging.js';
 import ConversationView from '../../components/ConversationView';
+
+export const dynamic = 'force-dynamic';
+
+const MAX_POSTGRES_BIGINT = '9223372036854775807';
+
+function isValidBigintId(value: string) {
+  return (
+    /^[1-9]\d{0,18}$/.test(value) &&
+    value.length <= 19 &&
+    !(value.length === 19 && value > MAX_POSTGRES_BIGINT)
+  );
+}
 
 export default async function DirectConversationPage({
   params,
@@ -14,7 +23,8 @@ export default async function DirectConversationPage({
 }) {
   const user = await requireLinkedUser();
   const { conversationId } = await params;
-  if (!/^[1-9]\d{0,18}$/.test(conversationId)) notFound();
+
+  if (!isValidBigintId(conversationId)) notFound();
 
   const data = await getDirectConversationMessages(
     conversationId,
@@ -22,17 +32,11 @@ export default async function DirectConversationPage({
     null,
     50,
   );
+
   if (!data) notFound();
 
-  // Pass the message ID, not a JavaScript Date. The model resolves the exact
-  // PostgreSQL timestamp, preserving its microsecond precision.
-  const latestMessageId = data.messages[data.messages.length - 1]?.message_id ?? null;
-  await markDirectConversationRead(
-    conversationId,
-    user.users_id,
-    latestMessageId,
-  );
-
+  // Fetching records delivery. The client records reads only after the
+  // recipient's message bubbles have actually been visible.
   return (
     <main className="feed-page">
       <ConversationView

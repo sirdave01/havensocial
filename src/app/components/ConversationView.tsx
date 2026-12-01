@@ -16,6 +16,7 @@ import {
   Paperclip,
   Play,
   Reply,
+  Search,
   Send,
   Square,
   Trash2,
@@ -86,6 +87,8 @@ type MessageItem = {
   is_forwarded?: boolean;
   created_at: string | Date;
   updated_at: string | Date;
+  receipt_delivered_at?: string | Date | null;
+  receipt_read_at?: string | Date | null;
   media?: MessageMediaItem[];
   reactions?: MessageReaction[];
   reply_to?: MessageReplyPreview | null;
@@ -137,6 +140,18 @@ type UploadUrlResponse = {
 type MessagePostResponse = {
   message?: MessageItem | string;
   messageText?: string;
+};
+
+type MessageSearchResult = {
+  message_id: string;
+  sender_id: string;
+  sender_name: string;
+  sender_username: string | null;
+  content: string | null;
+  created_at: string | Date;
+  is_edited: boolean;
+  is_forwarded: boolean;
+  has_media: boolean;
 };
 
 const POLL_INTERVAL_MS = 5_000;
@@ -595,6 +610,14 @@ export default function ConversationView({
   const [forwardSending, setForwardSending] = useState(false);
   const [forwardError, setForwardError] = useState('');
   const [forwardNotice, setForwardNotice] = useState('');
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchResults, setSearchResults] = useState<MessageSearchResult[]>([]);
+  const [hasSearched, setHasSearched] = useState(false);
+  const [searchLoading, setSearchLoading] = useState(false);
+  const [searchError, setSearchError] = useState('');
+  const [jumpingToSearchResult, setJumpingToSearchResult] = useState(false);
+  const [pendingJumpMessageId, setPendingJumpMessageId] = useState<string | null>(null);
   const [presence, setPresence] = useState<ConversationPresence>({
     isOnline: false,
     isTyping: false,
@@ -626,9 +649,17 @@ export default function ConversationView({
   const lastUploadPresenceRef = useRef<{ progress: number; at: number }>({ progress: -10, at: 0 });
   const liveLocationWatchIdRef = useRef<number | null>(null);
   const isNearBottom = useRef(true);
-
+  const lastReadSubmittedRef = useRef<string | null>(null);
+  const readDebounceRef = useRef<number | null>(null);
+  const visibleIncomingMessageIdsRef = useRef<Set<string>>(new Set());
 
   const markAsRead = useCallback(async (readThroughMessageId: string | null) => {
+    if (!readThroughMessageId) return false;
+    const lastSubmitted = lastReadSubmittedRef.current;
+    if (lastSubmitted && compareMessageIds(readThroughMessageId, lastSubmitted) <= 0) {
+      return true;
+    }
+
     try {
       const response = await fetch(
         `/api/messages/conversations/${encodeURIComponent(conversationId)}/read`,
@@ -642,6 +673,7 @@ export default function ConversationView({
       );
 
       if (response.ok) {
+        lastReadSubmittedRef.current = readThroughMessageId;
         window.dispatchEvent(new Event('havensocial:messages-updated'));
         return true;
       }
@@ -961,6 +993,63 @@ export default function ConversationView({
     });
   }
 
+  async function searchConversationMessages(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const query = searchQuery.trim();
+    if (query.length < 2) {
+      setSearchError('Enter at least 2 characters to search.');
+      setSearchResults([]);
+      setHasSearched(false);
+      return;
+    }
+
+    setSearchLoading(true);
+    setSearchError('');
+    try {
+      const response = await fetch(
+        `/api/messages/conversations/${encodeURIComponent(conversationId)}/messages?q=${encodeURIComponent(query)}`,
+        { credentials: 'same-origin', cache: 'no-store' },
+      );
+      const payload = await readJson<{ results?: MessageSearchResult[]; message?: string }>(response);
+      if (!response.ok || !Array.isArray(payload?.results)) {
+        throw new Error(payload?.message || 'Messages could not be searched.');
+      }
+      setSearchResults(payload.results);
+      setHasSearched(true);
+    } catch (caught) {
+      setSearchError(caught instanceof Error ? caught.message : 'Messages could not be searched.');
+      setSearchResults([]);
+      setHasSearched(true);
+    } finally {
+      setSearchLoading(false);
+    }
+  }
+
+  async function jumpToSearchResult(result: MessageSearchResult) {
+    if (jumpingToSearchResult) return;
+    setJumpingToSearchResult(true);
+    setSearchError('');
+    try {
+      const response = await fetch(
+        `/api/messages/conversations/${encodeURIComponent(conversationId)}/messages?around=${encodeURIComponent(result.message_id)}`,
+        { credentials: 'same-origin', cache: 'no-store' },
+      );
+      const payload = await readJson<{ messages?: MessageItem[]; hasMore?: boolean; message?: string }>(response);
+      if (!response.ok || !Array.isArray(payload?.messages)) {
+        throw new Error(payload?.message || 'That message could not be opened.');
+      }
+      setMessages(payload.messages);
+      setHasMore(Boolean(payload.hasMore));
+      setPendingJumpMessageId(result.message_id);
+      isNearBottom.current = true;
+      setSearchOpen(false);
+    } catch (caught) {
+      setSearchError(caught instanceof Error ? caught.message : 'That message could not be opened.');
+    } finally {
+      setJumpingToSearchResult(false);
+    }
+  }
+
   const refreshMessages = useCallback(async () => {
     if (document.visibilityState === 'hidden') return;
 
@@ -987,17 +1076,12 @@ export default function ConversationView({
         );
       });
 
-      const latest = incoming[incoming.length - 1];
-      await markAsRead(latest?.message_id ?? null);
     } catch {
       // Polling is best-effort; existing conversation content remains visible.
     }
-  }, [conversationId, markAsRead]);
+  }, [conversationId]);
 
   useEffect(() => {
-    const initialLatest = initialMessages[initialMessages.length - 1];
-    void markAsRead(initialLatest?.message_id ?? null);
-
     const intervalId = window.setInterval(
       () => void refreshMessages(),
       POLL_INTERVAL_MS,
@@ -1011,7 +1095,74 @@ export default function ConversationView({
       window.clearInterval(intervalId);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [initialMessages, markAsRead, refreshMessages]);
+  }, [refreshMessages]);
+
+  // A message is marked read only after an incoming bubble is substantially
+  // visible inside the conversation panel for a short dwell period. The API
+  // advances the read position only through that visible message ID.
+  useEffect(() => {
+    const container = messagesContainerRef.current;
+    if (!container || !participant.can_send || typeof IntersectionObserver === 'undefined') return;
+
+    visibleIncomingMessageIdsRef.current.clear();
+    const observer = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        const messageId = (entry.target as HTMLElement).dataset.messageId;
+        if (!messageId) continue;
+        const message = messages.find((item) => item.message_id === messageId);
+        if (!message || String(message.sender_id) === String(viewerId) || message.is_deleted) continue;
+        if (entry.isIntersecting && entry.intersectionRatio >= 0.6) {
+          visibleIncomingMessageIdsRef.current.add(messageId);
+        } else {
+          visibleIncomingMessageIdsRef.current.delete(messageId);
+        }
+      }
+
+      const visibleIds = [...visibleIncomingMessageIdsRef.current];
+      const highestVisibleIncomingId = visibleIds.reduce<string | null>((highest, messageId) => (
+        !highest || compareMessageIds(messageId, highest) > 0 ? messageId : highest
+      ), null);
+
+      if (!highestVisibleIncomingId) {
+        if (readDebounceRef.current !== null) {
+          window.clearTimeout(readDebounceRef.current);
+          readDebounceRef.current = null;
+        }
+        return;
+      }
+      const previous = lastReadSubmittedRef.current;
+      if (previous && compareMessageIds(highestVisibleIncomingId, previous) <= 0) return;
+      if (readDebounceRef.current !== null) window.clearTimeout(readDebounceRef.current);
+      readDebounceRef.current = window.setTimeout(() => {
+        readDebounceRef.current = null;
+        if (visibleIncomingMessageIdsRef.current.has(highestVisibleIncomingId)) {
+          void markAsRead(highestVisibleIncomingId);
+        }
+      }, 700);
+    }, {
+      root: container,
+      threshold: [0, 0.6, 0.8, 1],
+    });
+
+    container.querySelectorAll<HTMLElement>('[data-message-id]').forEach((element) => observer.observe(element));
+    return () => {
+      observer.disconnect();
+      visibleIncomingMessageIdsRef.current.clear();
+      if (readDebounceRef.current !== null) {
+        window.clearTimeout(readDebounceRef.current);
+        readDebounceRef.current = null;
+      }
+    };
+  }, [messages, markAsRead, participant.can_send, viewerId]);
+
+  useEffect(() => {
+    if (!pendingJumpMessageId) return;
+    const timeoutId = window.setTimeout(() => {
+      scrollToMessage(pendingJumpMessageId);
+      setPendingJumpMessageId(null);
+    }, 50);
+    return () => window.clearTimeout(timeoutId);
+  }, [messages, pendingJumpMessageId]);
 
   useEffect(() => {
     if (!presence.activity || !isNearBottom.current) return;
@@ -1859,7 +2010,85 @@ export default function ConversationView({
             </small>
           )}
         </span>
+        <button
+          type="button"
+          onClick={() => {
+            setSearchOpen((current) => !current);
+            setSearchError('');
+          }}
+          aria-expanded={searchOpen}
+          aria-label={searchOpen ? 'Close message search' : 'Search this conversation'}
+          title="Search this conversation"
+          style={{
+            marginLeft: 'auto',
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 6,
+            minHeight: 38,
+            padding: '0 11px',
+            border: '1px solid var(--border, #cbd5e1)',
+            borderRadius: 10,
+            background: 'transparent',
+            color: 'inherit',
+            boxShadow: 'none',
+            flex: '0 0 auto',
+          }}
+        >
+          <Search size={17} aria-hidden="true" />
+          <span className="search-button-label">Search</span>
+        </button>
       </header>
+
+      {searchOpen && (
+        <section className="conversation-search" aria-label="Search messages">
+          <form onSubmit={searchConversationMessages} className="conversation-search-form">
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(event) => {
+                setSearchQuery(event.target.value);
+                setHasSearched(false);
+                setSearchResults([]);
+                setSearchError('');
+              }}
+              placeholder="Search messages in this conversation…"
+              aria-label="Search messages in this conversation"
+              maxLength={100}
+              autoFocus
+            />
+            <button type="submit" disabled={searchLoading || searchQuery.trim().length < 2}>
+              {searchLoading ? 'Searching…' : 'Search'}
+            </button>
+          </form>
+          {searchError && <p className="conversation-search-error" role="alert">{searchError}</p>}
+          {searchResults.length > 0 && (
+            <div className="conversation-search-results" aria-live="polite">
+              {searchResults.map((result) => (
+                <button
+                  type="button"
+                  key={result.message_id}
+                  className="conversation-search-result"
+                  onClick={() => void jumpToSearchResult(result)}
+                  disabled={jumpingToSearchResult}
+                >
+                  <span className="conversation-search-result-meta">
+                    <strong>{result.sender_name}</strong>
+                    <small>{formatMessageTime(result.created_at)}</small>
+                  </span>
+                  <span className="conversation-search-result-content">
+                    {result.content?.trim() || (result.has_media ? 'Attachment' : 'Message')}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+          {hasSearched && !searchLoading && searchQuery.trim().length >= 2 && searchResults.length === 0 && !searchError && (
+            <p className="conversation-search-empty">No matching messages found.</p>
+          )}
+          {jumpingToSearchResult && <p className="conversation-search-empty">Opening message…</p>}
+        </section>
+      )}
 
       {!participant.can_send && (
         <p
@@ -1974,6 +2203,7 @@ export default function ConversationView({
             <div
               key={message.message_id}
               id={`message-${message.message_id}`}
+              data-message-id={message.message_id}
               className={`message-row ${own ? 'message-row-own' : 'message-row-other'}`}
               onClick={(event) => {
                 if (ignoreClickAfterSwipeRef.current) { ignoreClickAfterSwipeRef.current = false; return; }
@@ -2159,8 +2389,31 @@ export default function ConversationView({
                   </>
                 )}
 
-                <small style={{ display: 'block', textAlign: 'right', color: 'rgba(255,255,255,0.78)', marginTop: 5 }}>
-                  {formatMessageTime(message.created_at)}{message.is_edited ? ' · edited' : ''}
+                <small style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 6, color: 'rgba(255,255,255,0.78)', marginTop: 5 }}>
+                  <span>{formatMessageTime(message.created_at)}{message.is_edited ? ' · edited' : ''}</span>
+                  {own && !message.is_deleted && (
+                    <span
+                      aria-label={message.receipt_read_at ? 'Read' : message.receipt_delivered_at ? 'Delivered' : 'Sent'}
+                      title={message.receipt_read_at
+                        ? `Read ${formatMessageTime(message.receipt_read_at)}`
+                        : message.receipt_delivered_at
+                          ? `Delivered ${formatMessageTime(message.receipt_delivered_at)}`
+                          : 'Sent'}
+                      style={{
+                        fontSize: 14,
+                        lineHeight: 1,
+                        letterSpacing: '-2px',
+                        fontWeight: 800,
+                        color: message.receipt_read_at
+                          ? '#93C5FD'
+                          : message.receipt_delivered_at
+                            ? 'rgba(255,255,255,.9)'
+                            : 'rgba(255,255,255,.72)',
+                      }}
+                    >
+                      {message.receipt_delivered_at ? '✓✓' : '✓'}
+                    </span>
+                  )}
                 </small>
 
                 {messageReactions.length > 0 && (
@@ -2791,6 +3044,18 @@ export default function ConversationView({
         </div>
       )}
       <style jsx>{`
+        .conversation-search { flex: 0 0 auto; display: grid; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--border, #ddd); background: var(--surface, transparent); }
+        .conversation-search-form { display: flex; gap: 8px; }
+        .conversation-search-form input { flex: 1; min-width: 0; min-height: 40px; box-sizing: border-box; padding: 8px 11px; border: 1px solid var(--border, #cbd5e1); border-radius: 9px; background: var(--bg, #fff); color: var(--text, inherit); font: inherit; }
+        .conversation-search-form button { min-height: 40px; padding: 0 13px; border-radius: 9px; }
+        .conversation-search-results { display: grid; gap: 5px; max-height: 220px; overflow-y: auto; }
+        .conversation-search-result { display: grid; gap: 4px; width: 100%; padding: 9px 10px; text-align: left; border: 1px solid var(--border, #ddd); border-radius: 9px; background: var(--surface-secondary, rgba(148,163,184,.08)); color: inherit; box-shadow: none; }
+        .conversation-search-result-meta { display: flex; justify-content: space-between; gap: 10px; }
+        .conversation-search-result-meta strong { font-size: 12px; }
+        .conversation-search-result-meta small, .conversation-search-empty, .conversation-search-error { color: var(--text-muted, #94a3b8); font-size: 11px; }
+        .conversation-search-result-content { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+        .conversation-search-empty, .conversation-search-error { margin: 0; padding: 4px 2px; }
+        .conversation-search-error { color: #dc2626; }
         .message-row { position: relative; display: flex; flex-direction: column; gap: 6px; width: 100%; }
         .message-row-own { align-items: flex-end; }
         .message-row-other { align-items: flex-start; }
@@ -2833,6 +3098,7 @@ export default function ConversationView({
         }
         @media (max-width: 699px) {
           .conversation-shell { height: calc(100dvh - 170px) !important; min-height: 340px; max-height: none; }
+          .search-button-label { display: none; }
           .desktop-actions-trigger, .desktop-message-menu { display: none !important; }
           .message-bubble { max-width: min(94%, 560px) !important; }
           .forward-overlay { padding: 10px; align-items: end; }

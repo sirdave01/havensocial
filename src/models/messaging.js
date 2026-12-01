@@ -556,7 +556,7 @@ export async function getDirectConversationForUser(conversationId, userId) {
 
  * @param {string | number} userId
 
- * @param {string | null} [before=null]
+ * @param {string | null} [readThroughMessageId=null]
 
  * @param {number} [limit=50]
 
@@ -601,6 +601,62 @@ export async function getDirectConversationMessages(conversationId, userId, befo
 
   if (messages.length) {
     const messageIds = messages.map((message) => message.message_id);
+
+    // Fetching an incoming message is the delivery event. Insert a receipt
+    // defensively for older messages that predate receipt creation, then set
+    // delivered_at once. Existing delivery/read timestamps are never reset.
+    const incomingIds = messages
+      .filter((message) => String(message.sender_id) !== String(userId) && !message.is_deleted)
+      .map((message) => message.message_id);
+    if (incomingIds.length) {
+      await db.query(
+        `INSERT INTO message_receipts (message_id, user_id)
+         SELECT m.message_id, $2
+         FROM messages m
+         WHERE m.message_id = ANY($1::bigint[])
+           AND m.conversation_id = $3
+           AND m.sender_id <> $2
+         ON CONFLICT (message_id, user_id) DO NOTHING`,
+        [incomingIds, userId, conversation.conversation_id],
+      );
+      await db.query(
+        `UPDATE message_receipts r
+         SET delivered_at = COALESCE(r.delivered_at, statement_timestamp())
+         FROM messages m
+         WHERE r.message_id = m.message_id
+           AND r.user_id = $2
+           AND m.message_id = ANY($1::bigint[])
+           AND m.conversation_id = $3
+           AND m.sender_id <> $2`,
+        [incomingIds, userId, conversation.conversation_id],
+      );
+    }
+
+    // Outgoing messages display the receipt belonging to the other participant.
+    const outgoingIds = messages
+      .filter((message) => String(message.sender_id) === String(userId))
+      .map((message) => message.message_id);
+    const receiptByMessage = new Map();
+    if (outgoingIds.length) {
+      const receiptResult = await db.query(
+        `SELECT
+           message_id::text AS message_id,
+           delivered_at,
+           read_at
+         FROM message_receipts
+         WHERE message_id = ANY($1::bigint[])
+           AND user_id = $2`,
+        [outgoingIds, conversation.other_user_id],
+      );
+      for (const receipt of receiptResult.rows) {
+        receiptByMessage.set(String(receipt.message_id), receipt);
+      }
+    }
+    for (const message of messages) {
+      const receipt = receiptByMessage.get(String(message.message_id));
+      message.receipt_delivered_at = receipt?.delivered_at ?? null;
+      message.receipt_read_at = receipt?.read_at ?? null;
+    }
     const replyIds = [...new Set(messages
       .map((message) => message.reply_to_message_id)
       .filter(Boolean))];
@@ -746,6 +802,72 @@ export async function getDirectConversationMessages(conversationId, userId, befo
   }
 
   return { conversation, messages, hasMore };
+}
+
+/** Search text in one direct conversation. Search results never cross membership boundaries. */
+export async function searchDirectConversationMessages(conversationId, userId, rawQuery, limit = 30) {
+  const conversation = await getDirectConversationForUser(conversationId, userId);
+  if (!conversation) return null;
+
+  const query = String(rawQuery ?? '').trim().slice(0, 100);
+  if (query.length < 2) return [];
+
+  const safeLimit = Math.min(Math.max(Number(limit) || 30, 1), 50);
+  const escaped = query.replace(/[\\%_]/g, '\\$&');
+  const pattern = `%${escaped}%`;
+  const result = await db.query(
+    `SELECT
+       m.message_id::text AS message_id,
+       m.sender_id::text AS sender_id,
+       COALESCE(NULLIF(BTRIM(p.name), ''), 'HavenSocial user') AS sender_name,
+       p.preferred_username AS sender_username,
+       m.content,
+       m.created_at,
+       m.is_edited,
+       m.is_forwarded,
+       EXISTS (
+         SELECT 1 FROM message_media mm WHERE mm.message_id = m.message_id
+       ) AS has_media
+     FROM messages m
+     JOIN users u ON u.users_id = m.sender_id
+     LEFT JOIN bhid_profile_cache p ON p.bhid_sub = u.bhid_sub
+     WHERE m.conversation_id = $1
+       AND m.is_deleted = FALSE
+       AND m.content ILIKE $2 ESCAPE '\\'
+     ORDER BY m.message_id DESC
+     LIMIT $3`,
+    [conversation.conversation_id, pattern, safeLimit],
+  );
+  return result.rows;
+}
+
+/** Load a search hit plus its preceding history so the client can jump to it. */
+export async function getDirectConversationMessagesAround(conversationId, userId, rawMessageId) {
+  const safeMessageId = normalizeId(rawMessageId);
+  if (!safeMessageId) throw new Error('INVALID_MESSAGE_CURSOR');
+
+  const conversation = await getDirectConversationForUser(conversationId, userId);
+  if (!conversation) return null;
+
+  const target = await db.query(
+    `SELECT 1
+     FROM messages
+     WHERE message_id = $1
+       AND conversation_id = $2
+       AND is_deleted = FALSE
+     LIMIT 1`,
+    [safeMessageId, conversation.conversation_id],
+  );
+  if (!target.rows[0]) return null;
+
+  // The existing cursor API loads rows strictly before its cursor. Adding one
+  // to the selected BIGINT includes the selected message as the final row.
+  // At BIGINT's maximum, NULL means the latest page and is safe.
+  const maxBigint = BigInt(MAX_BIGINT);
+  const nextCursor = BigInt(safeMessageId) === maxBigint
+    ? null
+    : String(BigInt(safeMessageId) + 1n);
+  return getDirectConversationMessages(conversationId, userId, nextCursor, 50);
 }
 
 /**
@@ -912,6 +1034,16 @@ export async function createDirectMessageLocation(
       [safeConversationId, senderId, messageContent],
     );
     const messageId = inserted.rows[0].message_id;
+
+    // A receipt belongs to the recipient, never to the sender. Keep it in the
+    // same transaction as the message so every committed message has a receipt.
+    await client.query(
+      `INSERT INTO message_receipts (message_id, user_id)
+       VALUES ($1, $2)
+       ON CONFLICT (message_id, user_id) DO NOTHING`,
+      [messageId, recipientId],
+    );
+
     const locationResult = await client.query(
       `INSERT INTO message_locations (
          message_id, conversation_id, sender_id, location_type,
@@ -975,6 +1107,8 @@ export async function createDirectMessageLocation(
       media: [],
       reply_to: null,
       reactions: [],
+      receipt_delivered_at: null,
+      receipt_read_at: null,
       location: locationResult.rows[0],
     };
   } catch (error) {
@@ -1198,6 +1332,17 @@ export async function sendDirectMessage(conversationId, senderId, rawContent, ra
     );
 
     const messageId = inserted.rows[0].message_id;
+
+    // Create the recipient's pending receipt atomically with the new message.
+    // Delivery and read timestamps are set only when the recipient actually
+    // fetches and views the message.
+    await client.query(
+      `INSERT INTO message_receipts (message_id, user_id)
+       VALUES ($1, $2)
+       ON CONFLICT (message_id, user_id) DO NOTHING`,
+      [messageId, recipientId],
+    );
+
     const savedMedia = [];
 
     for (const attachment of attachments) {
@@ -1320,6 +1465,8 @@ export async function sendDirectMessage(conversationId, senderId, rawContent, ra
       media: savedMedia,
       reply_to: replyPreview,
       reactions: [],
+      receipt_delivered_at: null,
+      receipt_read_at: null,
     };
   } catch (error) {
     try { await client.query('ROLLBACK'); } catch { /* preserve original error */ }
@@ -1550,90 +1697,133 @@ export async function deleteDirectMessage(conversationId, messageId, userId) {
 
  */
 
-export async function markDirectConversationRead(conversationId, userId, _readThrough = null) {
-
+export async function markDirectConversationRead(conversationId, userId, readThroughMessageId = null) {
   const safeConversationId = normalizeId(conversationId);
+  const safeUserId = normalizeId(userId);
+  const safeReadThrough = readThroughMessageId == null || readThroughMessageId === ''
+    ? null
+    : normalizeId(readThroughMessageId);
+  if (!safeConversationId || !safeUserId || (readThroughMessageId != null && readThroughMessageId !== '' && !safeReadThrough)) {
+    return false;
+  }
 
-  if (!safeConversationId) return false;
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
 
+    const membership = await client.query(
+      `SELECT cp.user_id
+       FROM conversations c
+       JOIN conversation_participants cp
+         ON cp.conversation_id = c.conversation_id
+        AND cp.user_id = $2
+       WHERE c.conversation_id = $1
+         AND c.conversation_type = 'DIRECT'
+         AND (SELECT COUNT(*) FROM conversation_participants member
+              WHERE member.conversation_id = c.conversation_id) = 2
+       LIMIT 1
+       FOR UPDATE OF cp`,
+      [safeConversationId, safeUserId],
+    );
+    if (!membership.rows[0]) {
+      await client.query('ROLLBACK');
+      return false;
+    }
 
+    if (safeReadThrough) {
+      const target = await client.query(
+        `SELECT message_id::text AS message_id, created_at
+         FROM messages
+         WHERE message_id = $1
+           AND conversation_id = $2
+         LIMIT 1
+         FOR SHARE`,
+        [safeReadThrough, safeConversationId],
+      );
+      if (!target.rows[0]) {
+        await client.query('ROLLBACK');
+        return false;
+      }
 
-  const result = await db.query(
+      // Backfill only missing recipient receipt rows through the message the
+      // reader has actually reached. Do not invent historical timestamps.
+      await client.query(
+        `INSERT INTO message_receipts (message_id, user_id)
+         SELECT m.message_id, $2
+         FROM messages m
+         WHERE m.conversation_id = $1
+           AND m.sender_id <> $2
+           AND m.message_id <= $3::bigint
+           AND m.is_deleted = FALSE
+         ON CONFLICT (message_id, user_id) DO NOTHING`,
+        [safeConversationId, safeUserId, safeReadThrough],
+      );
 
-    `UPDATE conversation_participants cp
+      await client.query(
+        `UPDATE message_receipts r
+         SET delivered_at = COALESCE(r.delivered_at, statement_timestamp()),
+             read_at = COALESCE(r.read_at, statement_timestamp())
+         FROM messages m
+         WHERE r.message_id = m.message_id
+           AND r.user_id = $2
+           AND m.conversation_id = $1
+           AND m.sender_id <> $2
+           AND m.message_id <= $3::bigint
+           AND m.is_deleted = FALSE`,
+        [safeConversationId, safeUserId, safeReadThrough],
+      );
 
-     SET last_read_at = GREATEST(
+      await client.query(
+        `UPDATE conversation_participants cp
+         SET last_read_at = GREATEST(
+               COALESCE(cp.last_read_at, cp.joined_at),
+               $3::timestamptz
+             ),
+             is_archived = FALSE
+         WHERE cp.conversation_id = $1
+           AND cp.user_id = $2`,
+        [safeConversationId, safeUserId, target.rows[0].created_at],
+      );
+    } else {
+      // An empty conversation has nothing to receipt; still unarchive it.
+      await client.query(
+        `UPDATE conversation_participants
+         SET is_archived = FALSE
+         WHERE conversation_id = $1 AND user_id = $2`,
+        [safeConversationId, safeUserId],
+      );
+    }
 
-           COALESCE(cp.last_read_at, cp.joined_at),
-
-           statement_timestamp()
-
-         ),
-
-         is_archived = FALSE
-
-     FROM conversations c
-
-     WHERE cp.conversation_id = c.conversation_id
-
-       AND cp.conversation_id = $1
-
-       AND cp.user_id = $2
-
-       AND c.conversation_type = 'DIRECT'
-
-       AND (SELECT COUNT(*) FROM conversation_participants member
-
-            WHERE member.conversation_id = c.conversation_id) = 2
-
-     RETURNING cp.conversation_id`,
-
-    [safeConversationId, userId],
-
-  );
-
-  return Boolean(result.rows[0]);
-
+    await client.query('COMMIT');
+    return true;
+  } catch (error) {
+    try { await client.query('ROLLBACK'); } catch { /* preserve original error */ }
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 
 
 /** Count unread direct messages for the navigation badge. */
-
 export async function getUnreadMessageCount(userId) {
-
   const result = await db.query(
-
     `SELECT COUNT(*)::int AS count
-
      FROM messages m
-
      JOIN conversation_participants cp
-
        ON cp.conversation_id = m.conversation_id
-
       AND cp.user_id = $1
-
      JOIN conversations c
-
        ON c.conversation_id = m.conversation_id
-
       AND c.conversation_type = 'DIRECT'
-
      WHERE m.sender_id <> $1
-
        AND m.is_deleted = FALSE
-
        AND cp.is_archived = FALSE
-
        AND m.created_at > COALESCE(cp.last_read_at, cp.joined_at)`,
-
     [userId],
-
   );
-
   return Number(result.rows[0]?.count ?? 0);
-
 }
 
 
