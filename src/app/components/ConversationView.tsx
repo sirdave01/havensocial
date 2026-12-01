@@ -29,6 +29,7 @@ import {
   useRef,
   useState,
   type ChangeEvent,
+  type CSSProperties,
   type FormEvent,
   type TouchEvent as ReactTouchEvent,
 } from 'react';
@@ -346,6 +347,9 @@ function VoiceNotePlayer({ media }: { media: MessageMediaItem }) {
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [playbackError, setPlaybackError] = useState(false);
+  const voiceNoteProgress = duration > 0
+    ? Math.min(100, Math.max(0, (currentTime / duration) * 100))
+    : 0;
 
   function togglePlayback() {
     const audio = audioRef.current;
@@ -379,8 +383,8 @@ function VoiceNotePlayer({ media }: { media: MessageMediaItem }) {
         minWidth: 0,
         padding: '10px 11px',
         borderRadius: 13,
-        background: 'rgba(15,23,42,.22)',
-        border: '1px solid rgba(255,255,255,.16)',
+        background: 'linear-gradient(135deg, #2563EB 0%, #1D4ED8 100%)',
+        border: '1px solid #60A5FA',
         boxSizing: 'border-box',
       }}
     >
@@ -424,9 +428,9 @@ function VoiceNotePlayer({ media }: { media: MessageMediaItem }) {
           display: 'grid',
           placeItems: 'center',
           borderRadius: 999,
-          border: '1px solid rgba(255,255,255,.35)',
-          background: 'rgba(255,255,255,.18)',
-          color: '#FFFFFF',
+          border: '1px solid #BFDBFE',
+          background: '#FFFFFF',
+          color: '#2563EB',
           boxShadow: 'none',
           cursor: 'pointer',
         }}
@@ -449,15 +453,17 @@ function VoiceNotePlayer({ media }: { media: MessageMediaItem }) {
           value={Math.min(currentTime, duration || 0)}
           onChange={(event) => seekTo(Number(event.target.value))}
           aria-label="Seek voice note"
+          aria-valuetext={`${formatAudioTime(currentTime)} of ${formatAudioTime(duration)} played`}
           disabled={!duration || playbackError}
+          className="voice-note-seek"
           style={{
+            '--voice-note-progress': `${voiceNoteProgress}%`,
             display: 'block',
             width: '100%',
             height: 18,
             margin: '5px 0 0',
-            accentColor: '#FFFFFF',
             cursor: duration && !playbackError ? 'pointer' : 'default',
-          }}
+          } as CSSProperties}
         />
         {playbackError && (
           <small role="alert" style={{ display: 'block', color: '#FECACA', fontSize: 10, lineHeight: 1.3 }}>

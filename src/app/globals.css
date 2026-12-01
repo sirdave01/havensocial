@@ -775,3 +775,52 @@
 body {
   padding-bottom: calc(5rem + env(safe-area-inset-bottom));
 }
+.voice-note-seek {
+  accent-color: #93C5FD;
+  appearance: none;
+  background: transparent;
+}
+
+.voice-note-seek::-webkit-slider-runnable-track {
+  height: 5px;
+  border-radius: 999px;
+  background: linear-gradient(
+    to right,
+    #2563EB 0,
+    #2563EB var(--voice-note-progress),
+    #BFDBFE var(--voice-note-progress),
+    #BFDBFE 100%
+  );
+}
+
+.voice-note-seek::-webkit-slider-thumb {
+  appearance: none;
+  width: 13px;
+  height: 13px;
+  margin-top: -4px;
+  border: 2px solid #FFFFFF;
+  border-radius: 999px;
+  background: #2563EB;
+  box-shadow: 0 1px 4px rgba(30, 64, 175, 0.35);
+}
+
+.voice-note-seek::-moz-range-track {
+  height: 5px;
+  border-radius: 999px;
+  background: #BFDBFE;
+}
+
+.voice-note-seek::-moz-range-progress {
+  height: 5px;
+  border-radius: 999px;
+  background: #2563EB;
+}
+
+.voice-note-seek::-moz-range-thumb {
+  width: 11px;
+  height: 11px;
+  border: 2px solid #FFFFFF;
+  border-radius: 999px;
+  background: #2563EB;
+  box-shadow: 0 1px 4px rgba(30, 64, 175, 0.35);
+}
