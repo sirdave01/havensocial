@@ -409,6 +409,8 @@ export default async function SharedTweetPage({
                     level={author.verificationLevel}
                     tier={author.verificationTier}
                     claimStatus={author.verificationClaimStatus}
+                    membershipTier={author.membershipTier}
+                    membershipClaimStatus={author.membershipClaimStatus}
                   />
                 )}
 

@@ -27,8 +27,6 @@ async function loadLinkedUser() {
        WHERE session_token_hash = $1`,
       [hashAppSessionToken(session.appSessionToken)],
     );
-    delete session.appSessionToken;
-    await session.save();
     return null;
   }
 

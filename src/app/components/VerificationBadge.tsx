@@ -4,14 +4,20 @@ type VerificationBadgeProps = {
   level: number | null | undefined;
   tier: string | null | undefined;
   claimStatus: string | null | undefined;
+  membershipTier: string | null | undefined;
+  membershipClaimStatus: string | null | undefined;
 };
 
 export default function VerificationBadge({
   level,
   tier,
   claimStatus,
+  membershipTier,
+  membershipClaimStatus,
 }: VerificationBadgeProps) {
   if (
+    membershipTier !== 'BASIC' ||
+    membershipClaimStatus !== 'VALID' ||
     claimStatus !== 'VALID' ||
     typeof level !== 'number' ||
     !Number.isInteger(level) ||

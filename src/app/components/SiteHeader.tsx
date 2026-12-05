@@ -12,7 +12,6 @@ import NavIcon, { type NavIconName } from './NavIcon';
 import NotificationNavItem from './NotificationNavItem';
 import MessagesNavItem from './MessagesNavItem';
 import ThemeToggle from './ThemeToggle';
-import VerificationBadge from './VerificationBadge';
 
 const navigation: { href: string; label: string; icon: NavIconName }[] = [
   { href: '/feed', label: 'Home', icon: 'home' },
@@ -76,37 +75,32 @@ export default async function SiteHeader() {
               : item.href;
 
             return (
-              <Link href={href} className="nav-item" key={item.label}>
+              <Link
+                href={href}
+                className="nav-item"
+                aria-label={item.label}
+                key={item.label}
+              >
                 {item.label === 'Profile'
                   ? (
                     <span className="nav-profile-identity">
                       <IdentityAvatar src={profile?.picture} className="nav-avatar" />
-                      {profile && (
-                        <VerificationBadge
-                          level={profile.verificationLevel}
-                          tier={profile.verificationTier}
-                          claimStatus={profile.verificationClaimStatus}
-                        />
-                      )}
                     </span>
                   )
                   : <NavIcon name={item.icon} />}
-                <span>{item.label}</span>
               </Link>
             );
           })}
 
           {user.role_name === 'founder' && (
-            <Link href="/users" className="nav-item">
+            <Link href="/users" className="nav-item" aria-label="Users">
               <NavIcon name="users" />
-              <span>Users</span>
             </Link>
           )}
 
           {hasPermission(user, 'content.moderate') && (
-            <Link href="/reports" className="nav-item">
+            <Link href="/reports" className="nav-item" aria-label="Reports">
               <Flag aria-hidden="true" />
-              <span>Reports</span>
             </Link>
           )}
         </nav>

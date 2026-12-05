@@ -41,6 +41,9 @@ export default async function NotificationsPage() {
         actorVerificationTier: actorProfile?.verificationTier ?? null,
         actorVerificationClaimStatus:
           actorProfile?.verificationClaimStatus ?? 'UNKNOWN',
+        actorMembershipTier: actorProfile?.membershipTier ?? null,
+        actorMembershipClaimStatus:
+          actorProfile?.membershipClaimStatus ?? 'UNKNOWN',
         type: String(notification.type),
         tweetId: notification.tweet_id == null ? null : String(notification.tweet_id),
         conversationId: notification.conversation_id == null

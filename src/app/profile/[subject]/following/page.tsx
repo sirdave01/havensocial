@@ -82,6 +82,8 @@ export default async function FollowingPage({
                         level={bhidProfile.verificationLevel}
                         tier={bhidProfile.verificationTier}
                         claimStatus={bhidProfile.verificationClaimStatus}
+                        membershipTier={bhidProfile.membershipTier}
+                        membershipClaimStatus={bhidProfile.membershipClaimStatus}
                       />
                     )}
                   </span>

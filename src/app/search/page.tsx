@@ -111,6 +111,8 @@ export default async function SearchPage({
                         level={profile.verificationLevel}
                         tier={profile.verificationTier}
                         claimStatus={profile.verificationClaimStatus}
+                        membershipTier={profile.membershipTier}
+                        membershipClaimStatus={profile.membershipClaimStatus}
                       />
                     )}
                   </span>

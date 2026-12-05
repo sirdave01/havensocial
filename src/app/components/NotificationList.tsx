@@ -13,6 +13,8 @@ export type NotificationListItem = {
   actorVerificationLevel: number | null;
   actorVerificationTier: string | null;
   actorVerificationClaimStatus: string;
+  actorMembershipTier: string | null;
+  actorMembershipClaimStatus: string;
   type: string;
   tweetId: string | null;
   conversationId: string | null;
@@ -276,6 +278,8 @@ export default function NotificationList({
                         level={notification.actorVerificationLevel}
                         tier={notification.actorVerificationTier}
                         claimStatus={notification.actorVerificationClaimStatus}
+                        membershipTier={notification.actorMembershipTier}
+                        membershipClaimStatus={notification.actorMembershipClaimStatus}
                       />
                     </Link>
                   ) : (

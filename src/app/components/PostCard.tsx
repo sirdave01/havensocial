@@ -200,6 +200,8 @@ export default function PostCard({
                     level={resharedBy.verificationLevel}
                     tier={resharedBy.verificationTier}
                     claimStatus={resharedBy.verificationClaimStatus}
+                    membershipTier={resharedBy.membershipTier}
+                    membershipClaimStatus={resharedBy.membershipClaimStatus}
                   />
                 )}
               </span>
@@ -238,6 +240,8 @@ export default function PostCard({
                   level={replyToAuthor.verificationLevel}
                   tier={replyToAuthor.verificationTier}
                   claimStatus={replyToAuthor.verificationClaimStatus}
+                  membershipTier={replyToAuthor.membershipTier}
+                  membershipClaimStatus={replyToAuthor.membershipClaimStatus}
                 />
               )}
             </Link>
@@ -273,6 +277,8 @@ export default function PostCard({
                   level={author.verificationLevel}
                   tier={author.verificationTier}
                   claimStatus={author.verificationClaimStatus}
+                  membershipTier={author.membershipTier}
+                  membershipClaimStatus={author.membershipClaimStatus}
                 />
               )}
             </span>

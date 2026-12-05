@@ -14,8 +14,11 @@ import {
   getCachedBhidProfile,
   resolveBhidProfileWithDiagnostic,
   saveBhidProfileSnapshot,
-  markBhidClaimsUnknown,
   BhidUserInfoError,
+  type BhidMembershipClaims,
+  type BhidProfile,
+  type BhidUserInfoDiagnostic,
+  type BhidVerificationClaims,
 } from '@/lib/bhid/profile';
 
 import {
@@ -29,6 +32,25 @@ function safeProviderErrorCode(value: string) {
   return /^[a-zA-Z0-9._-]{1,64}$/.test(value)
     ? value
     : 'unrecognized';
+}
+
+function logBhidSyncDiagnostic(
+  diagnostic: {
+    effectiveGrantedScopes: string[];
+    membershipScopeGranted: boolean;
+    verificationScopeGranted: boolean;
+    userInfoSucceeded: boolean;
+    subjectMatched: boolean;
+    membershipTierPresent: boolean;
+    membershipExpiryPresent: boolean;
+    verificationLevelPresent: boolean;
+    verificationTierPresent: boolean;
+    membershipCacheStatus: string;
+    verificationCacheStatus: string;
+    cacheUpsertSucceeded?: boolean;
+  },
+) {
+  console.info('BHID claim sync diagnostic:', diagnostic);
 }
 
 export async function GET(request: NextRequest) {
@@ -123,16 +145,19 @@ export async function GET(request: NextRequest) {
     // Retrieve the profile authorized by the signing-in user.
     callbackStage = 'userinfo';
 
+    const effectiveGrantedScopes =
+      typeof tokens.scope === 'string'
+        ? tokens.scope.split(/\s+/).filter(Boolean)
+        : [];
     const membershipScopeGranted =
-      tokens.scope === undefined ||
-      tokens.scope.split(/\s+/).includes('membership');
+      effectiveGrantedScopes.includes('membership');
     const verificationScopeGranted =
-      tokens.scope === undefined ||
-      tokens.scope.split(/\s+/).includes('verification');
+      effectiveGrantedScopes.includes('verification');
 
-    let profile;
-    let membership;
-    let verification;
+    let profile: BhidProfile;
+    let membership: BhidMembershipClaims | undefined;
+    let verification: BhidVerificationClaims | undefined;
+    let profileDiagnostic: BhidUserInfoDiagnostic | undefined;
     let userInfoSucceeded = false;
 
     try {
@@ -140,35 +165,37 @@ export async function GET(request: NextRequest) {
         config,
         tokens.access_token,
         idTokenClaims.sub,
-        membershipScopeGranted,
-        verificationScopeGranted,
+        effectiveGrantedScopes,
       );
 
       profile = profileResult.profile;
       membership = profileResult.membership;
       verification = profileResult.verification;
+      profileDiagnostic = profileResult.diagnostic;
       userInfoSucceeded = true;
-
-      if (process.env.NODE_ENV !== 'production') {
-        console.info('BHID UserInfo diagnostic:', profileResult.diagnostic);
-      }
     } catch (error) {
-      try {
-        await markBhidClaimsUnknown(idTokenClaims.sub);
-      } catch (cacheError) {
-        console.error('Could not invalidate BHID claim cache:', {
-          errorName:
-            cacheError instanceof Error
-              ? cacheError.name
-              : 'NonError',
-        });
-        throw cacheError;
-      }
+      const diagnostic =
+        error instanceof BhidUserInfoError
+          ? error.diagnostic
+          : {
+              effectiveGrantedScopes,
+              membershipScopeGranted,
+              verificationScopeGranted,
+              userInfoSucceeded: false,
+              subjectMatched: false,
+              membershipTierPresent: false,
+              membershipExpiryPresent: false,
+              verificationLevelPresent: false,
+              verificationTierPresent: false,
+              membershipCacheStatus: 'UNKNOWN',
+              verificationCacheStatus: 'UNKNOWN',
+            };
+      logBhidSyncDiagnostic(diagnostic);
 
       const isSubjectMismatch =
         error instanceof BhidUserInfoError &&
-        error.diagnostic.succeeded &&
-        !error.diagnostic.subjectMatches;
+        error.diagnostic.userInfoSucceeded &&
+        !error.diagnostic.subjectMatched;
 
       if (isSubjectMismatch || !linkedUser) {
         throw error;
@@ -179,13 +206,6 @@ export async function GET(request: NextRequest) {
       if (!cachedProfile) {
         throw error;
       }
-
-      console.warn('BHID UserInfo failed; using cached profile for existing account:', {
-        errorName:
-          error instanceof Error
-            ? error.name
-            : 'NonError',
-      });
 
       profile = cachedProfile;
     }
@@ -210,7 +230,23 @@ export async function GET(request: NextRequest) {
     if (userInfoSucceeded) {
       callbackStage = 'profile_cache';
 
-      await saveBhidProfileSnapshot(profile, membership, verification);
+      if (!profileDiagnostic || !membership || !verification) {
+        throw new Error('BHID UserInfo synchronization data is incomplete');
+      }
+
+      try {
+        await saveBhidProfileSnapshot(profile, membership, verification);
+        logBhidSyncDiagnostic({
+          ...profileDiagnostic,
+          cacheUpsertSucceeded: true,
+        });
+      } catch (error) {
+        logBhidSyncDiagnostic({
+          ...profileDiagnostic,
+          cacheUpsertSucceeded: false,
+        });
+        throw error;
+      }
     }
 
     // Calculate BHID access-token expiry.
@@ -239,15 +275,7 @@ export async function GET(request: NextRequest) {
       new URL('/feed', getHavenSocialOrigin()),
     );
   } catch (error) {
-    if (
-      error instanceof BhidUserInfoError &&
-      process.env.NODE_ENV !== 'production'
-    ) {
-      console.warn(
-        'BHID UserInfo diagnostic:',
-        error.diagnostic,
-      );
-    } else {
+    if (!(error instanceof BhidUserInfoError) || process.env.NODE_ENV === 'production') {
       const errorCode =
         typeof error === 'object' &&
         error !== null &&

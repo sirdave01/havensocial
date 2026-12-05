@@ -78,6 +78,8 @@ export default async function ProfilePage({
                   level={bhidProfile.verificationLevel}
                   tier={bhidProfile.verificationTier}
                   claimStatus={bhidProfile.verificationClaimStatus}
+                  membershipTier={bhidProfile.membershipTier}
+                  membershipClaimStatus={bhidProfile.membershipClaimStatus}
                 />
               )}
             </div>

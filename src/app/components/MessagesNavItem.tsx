@@ -68,7 +68,6 @@ export default function MessagesNavItem({ initialCount }: { initialCount: number
           }}>{badgeText}</span>
         )}
       </span>
-      <span>Messages</span>
     </Link>
   );
 }

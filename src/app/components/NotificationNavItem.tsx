@@ -110,7 +110,6 @@ export default function NotificationNavItem({ initialCount }: Props) {
           </span>
         )}
       </span>
-      <span>Notifications</span>
     </Link>
   );
 }

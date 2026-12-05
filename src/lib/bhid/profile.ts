@@ -12,6 +12,8 @@ export type BhidProfile = {
   preferredUsername?: string;
   picture?: string;
   bio?: string;
+  membershipTier: BhidMembershipTier | null;
+  membershipClaimStatus: BhidMembershipClaimStatus;
   verificationLevel: number | null;
   verificationTier: string | null;
   verificationClaimStatus: BhidVerificationClaimStatus;
@@ -35,6 +37,7 @@ export type BhidMembershipClaims = {
   tier: BhidMembershipTier | null;
   expiresAt: Date | null;
   status: BhidMembershipClaimStatus;
+  scopeGranted: boolean;
 };
 
 export type BhidVerificationClaimStatus =
@@ -47,18 +50,22 @@ export type BhidVerificationClaims = {
   level: number | null;
   tier: string | null;
   status: BhidVerificationClaimStatus;
+  scopeGranted: boolean;
 };
 
 export type BhidUserInfoDiagnostic = {
-  httpStatus: number;
-  succeeded: boolean;
-  subjectMatches: boolean;
-  claimNames: string[];
-  picturePresent: boolean;
-  namePresent: boolean;
-  preferredUsernamePresent: boolean;
-  bioPresent: boolean;
-  verificationPresent: boolean;
+  effectiveGrantedScopes: string[];
+  membershipScopeGranted: boolean;
+  verificationScopeGranted: boolean;
+  userInfoSucceeded: boolean;
+  subjectMatched: boolean;
+  membershipTierPresent: boolean;
+  membershipExpiryPresent: boolean;
+  verificationLevelPresent: boolean;
+  verificationTierPresent: boolean;
+  membershipCacheStatus: BhidMembershipClaimStatus | 'UNKNOWN';
+  verificationCacheStatus: BhidVerificationClaimStatus | 'UNKNOWN';
+  cacheUpsertSucceeded?: boolean;
 };
 
 type CachedBhidProfileRow = {
@@ -67,6 +74,8 @@ type CachedBhidProfileRow = {
   preferred_username: string | null;
   picture: string | null;
   bio: string | null;
+  membership_tier: BhidMembershipTier | null;
+  membership_claim_status: BhidMembershipClaimStatus;
   verification_level: number | null;
   verification_tier: string | null;
   verification_claim_status: BhidVerificationClaimStatus;
@@ -121,6 +130,8 @@ function profileFromUserInfo(
       stringClaim(userInfo, 'picture'),
     ),
     bio: stringClaim(userInfo, 'bio'),
+    membershipTier: null,
+    membershipClaimStatus: 'UNKNOWN',
     verificationLevel: null,
     verificationTier: null,
     verificationClaimStatus: 'UNKNOWN',
@@ -201,65 +212,90 @@ export function parseMembershipExpiry(value: unknown): Date | null {
   return Number.isFinite(timestamp) ? new Date(timestamp) : null;
 }
 
-function membershipFromUserInfo(
+export function parseMembershipClaims(
   claims: Record<string, unknown>,
   scopeGranted: boolean,
+  synchronizedAt = Date.now(),
 ): BhidMembershipClaims {
-  if (
-    !scopeGranted ||
-    !Object.hasOwn(claims, 'membership_tier') ||
-    !Object.hasOwn(claims, 'membership_expires_at') ||
-    claims.membership_tier === null ||
-    claims.membership_expires_at === null
-  ) {
-    return { tier: null, expiresAt: null, status: 'MISSING' };
+  if (!scopeGranted || !Object.hasOwn(claims, 'membership_tier')) {
+    return {
+      tier: null,
+      expiresAt: null,
+      status: 'MISSING',
+      scopeGranted,
+    };
   }
 
   const rawTier = claims.membership_tier;
-  const expiresAt = parseMembershipExpiry(
-    claims.membership_expires_at,
-  );
 
-  if (!isBhidMembershipTier(rawTier) || !expiresAt) {
-    return { tier: null, expiresAt: null, status: 'INVALID' };
+  if (!isBhidMembershipTier(rawTier)) {
+    return {
+      tier: null,
+      expiresAt: null,
+      status: 'INVALID',
+      scopeGranted,
+    };
   }
 
   const tier = rawTier;
 
-  if (expiresAt.valueOf() <= Date.now()) {
-    return { tier, expiresAt, status: 'EXPIRED' };
+  if (tier === 'BASIC') {
+    return { tier, expiresAt: null, status: 'VALID', scopeGranted };
   }
 
-  return { tier, expiresAt, status: 'VALID' };
+  if (!Object.hasOwn(claims, 'membership_expires_at')) {
+    return { tier, expiresAt: null, status: 'INVALID', scopeGranted };
+  }
+
+  const expiresAt = parseMembershipExpiry(
+    claims.membership_expires_at,
+  );
+
+  if (!expiresAt) {
+    return { tier, expiresAt: null, status: 'INVALID', scopeGranted };
+  }
+
+  if (expiresAt.valueOf() <= synchronizedAt) {
+    return { tier, expiresAt, status: 'EXPIRED', scopeGranted };
+  }
+
+  return { tier, expiresAt, status: 'VALID', scopeGranted };
 }
 
-function verificationFromUserInfo(
+export function parseVerificationClaims(
   claims: Record<string, unknown>,
   scopeGranted: boolean,
 ): BhidVerificationClaims {
-  if (
-    !scopeGranted ||
-    !Object.hasOwn(claims, 'verification_level') ||
-    !Object.hasOwn(claims, 'verification_tier')
-  ) {
-    return { level: null, tier: null, status: 'MISSING' };
+  if (!scopeGranted) {
+    return { level: null, tier: null, status: 'MISSING', scopeGranted };
+  }
+
+  const tier = claims.verification_tier;
+  const tierPresent = Object.hasOwn(claims, 'verification_tier');
+  if (tierPresent && (typeof tier !== 'string' || !tier.trim())) {
+    return { level: null, tier: null, status: 'INVALID', scopeGranted };
+  }
+
+  if (!Object.hasOwn(claims, 'verification_level')) {
+    return { level: null, tier: null, status: 'MISSING', scopeGranted };
   }
 
   const level = claims.verification_level;
-  const tier = claims.verification_tier;
-
   if (
     typeof level !== 'number' ||
     !Number.isInteger(level) ||
     level < 0 ||
-    level > 4 ||
-    typeof tier !== 'string' ||
-    tier.trim().length === 0
+    level > 4
   ) {
-    return { level: null, tier: null, status: 'INVALID' };
+    return { level: null, tier: null, status: 'INVALID', scopeGranted };
   }
 
-  return { level, tier, status: 'VALID' };
+  return {
+    level,
+    tier: typeof tier === 'string' ? tier.trim() : null,
+    status: 'VALID',
+    scopeGranted,
+  };
 }
 
 function profileFromCache(
@@ -271,6 +307,8 @@ function profileFromCache(
     preferredUsername: row.preferred_username ?? undefined,
     picture: safePictureUrl(row.picture),
     bio: row.bio ?? undefined,
+    membershipTier: row.membership_tier,
+    membershipClaimStatus: row.membership_claim_status,
     verificationLevel: row.verification_level,
     verificationTier: row.verification_tier,
     verificationClaimStatus: row.verification_claim_status,
@@ -278,25 +316,30 @@ function profileFromCache(
 }
 
 function diagnosticFor(
-  status: number,
-  succeeded: boolean,
-  subjectMatches: boolean,
-  claimNames: string[],
+  effectiveGrantedScopes: string[],
+  userInfoSucceeded: boolean,
+  subjectMatched: boolean,
+  claims: Record<string, unknown> | null,
+  membership: BhidMembershipClaims | null = null,
+  verification: BhidVerificationClaims | null = null,
 ): BhidUserInfoDiagnostic {
+  const claimExists = (claim: string) =>
+    claims !== null && Object.hasOwn(claims, claim);
+
   return {
-    httpStatus: status,
-    succeeded,
-    subjectMatches,
-    claimNames,
-    picturePresent: claimNames.includes('picture'),
-    namePresent: claimNames.includes('name'),
-    preferredUsernamePresent: claimNames.includes(
-      'preferred_username',
-    ),
-    bioPresent: claimNames.includes('bio'),
-    verificationPresent: claimNames.some(
-      (claim) => /verif/i.test(claim),
-    ),
+    effectiveGrantedScopes,
+    membershipScopeGranted:
+      effectiveGrantedScopes.includes('membership'),
+    verificationScopeGranted:
+      effectiveGrantedScopes.includes('verification'),
+    userInfoSucceeded,
+    subjectMatched,
+    membershipTierPresent: claimExists('membership_tier'),
+    membershipExpiryPresent: claimExists('membership_expires_at'),
+    verificationLevelPresent: claimExists('verification_level'),
+    verificationTierPresent: claimExists('verification_tier'),
+    membershipCacheStatus: membership?.status ?? 'UNKNOWN',
+    verificationCacheStatus: verification?.status ?? 'UNKNOWN',
   };
 }
 
@@ -310,8 +353,7 @@ export async function resolveBhidProfileWithDiagnostic(
   config: oidc.Configuration,
   accessToken: string,
   expectedSubject: string,
-  membershipScopeGranted: boolean,
-  verificationScopeGranted: boolean,
+  effectiveGrantedScopes: string[],
 ): Promise<{
   profile: BhidProfile;
   membership: BhidMembershipClaims;
@@ -337,7 +379,7 @@ export async function resolveBhidProfileWithDiagnostic(
 
   if (!response.ok) {
     throw new BhidUserInfoError(
-      diagnosticFor(response.status, false, false, []),
+      diagnosticFor(effectiveGrantedScopes, false, false, null),
     );
   }
 
@@ -347,7 +389,7 @@ export async function resolveBhidProfileWithDiagnostic(
     claims = await response.json();
   } catch {
     throw new BhidUserInfoError(
-      diagnosticFor(response.status, false, false, []),
+      diagnosticFor(effectiveGrantedScopes, false, false, null),
     );
   }
 
@@ -357,39 +399,48 @@ export async function resolveBhidProfileWithDiagnostic(
     Array.isArray(claims)
   ) {
     throw new BhidUserInfoError(
-      diagnosticFor(response.status, false, false, []),
+      diagnosticFor(effectiveGrantedScopes, false, false, null),
     );
   }
 
-  const claimNames = Object.keys(claims);
   const userInfo = claims as UserInfoResponse;
   const claimRecord = claims as Record<string, unknown>;
 
-  const subjectMatches =
+  const subjectMatched =
     typeof userInfo.sub === 'string' &&
     userInfo.sub === expectedSubject;
 
+  const membershipScopeGranted =
+    effectiveGrantedScopes.includes('membership');
+  const verificationScopeGranted =
+    effectiveGrantedScopes.includes('verification');
+  const synchronizedAt = Date.now();
+  const membership = parseMembershipClaims(
+    claimRecord,
+    membershipScopeGranted,
+    synchronizedAt,
+  );
+  const verification = parseVerificationClaims(
+    claimRecord,
+    verificationScopeGranted,
+  );
   const diagnostic = diagnosticFor(
-    response.status,
+    effectiveGrantedScopes,
     true,
-    subjectMatches,
-    claimNames,
+    subjectMatched,
+    claimRecord,
+    membership,
+    verification,
   );
 
-  if (!subjectMatches) {
+  if (!subjectMatched) {
     throw new BhidUserInfoError(diagnostic);
   }
 
   return {
     profile: profileFromUserInfo(userInfo),
-    membership: membershipFromUserInfo(
-      claimRecord,
-      membershipScopeGranted,
-    ),
-    verification: verificationFromUserInfo(
-      claimRecord,
-      verificationScopeGranted,
-    ),
+    membership,
+    verification,
     diagnostic,
   };
 }
@@ -404,8 +455,7 @@ export async function resolveBhidProfile(
       config,
       accessToken,
       expectedSubject,
-      false,
-      false,
+      [],
     );
 
   return profile;
@@ -423,8 +473,8 @@ export async function resolveBhidProfile(
  */
 export async function saveBhidProfileSnapshot(
   profile: BhidProfile,
-  membership?: BhidMembershipClaims,
-  verification?: BhidVerificationClaims,
+  membership: BhidMembershipClaims,
+  verification: BhidVerificationClaims,
 ) {
   if (!profile.sub) {
     throw new Error(
@@ -465,32 +515,26 @@ export async function saveBhidProfileSnapshot(
        synced_at = CURRENT_TIMESTAMP,
        membership_tier = CASE
          WHEN $9::boolean THEN EXCLUDED.membership_tier
-         ELSE bhid_profile_cache.membership_tier
+         ELSE NULL
        END,
        membership_expires_at = CASE
          WHEN $9::boolean THEN EXCLUDED.membership_expires_at
-         ELSE bhid_profile_cache.membership_expires_at
+         ELSE NULL
        END,
-       membership_claim_status = CASE
-         WHEN $9::boolean THEN EXCLUDED.membership_claim_status
-         ELSE bhid_profile_cache.membership_claim_status
-       END,
+       membership_claim_status = EXCLUDED.membership_claim_status,
        membership_synced_at = CASE
          WHEN $9::boolean THEN CURRENT_TIMESTAMP
          ELSE bhid_profile_cache.membership_synced_at
        END,
        verification_level = CASE
          WHEN $13::boolean THEN EXCLUDED.verification_level
-         ELSE bhid_profile_cache.verification_level
+         ELSE NULL
        END,
        verification_tier = CASE
          WHEN $13::boolean THEN EXCLUDED.verification_tier
-         ELSE bhid_profile_cache.verification_tier
+         ELSE NULL
        END,
-       verification_claim_status = CASE
-         WHEN $13::boolean THEN EXCLUDED.verification_claim_status
-         ELSE bhid_profile_cache.verification_claim_status
-       END,
+       verification_claim_status = EXCLUDED.verification_claim_status,
        verification_synced_at = CASE
          WHEN $13::boolean THEN CURRENT_TIMESTAMP
          ELSE bhid_profile_cache.verification_synced_at
@@ -501,29 +545,15 @@ export async function saveBhidProfileSnapshot(
       profile.preferredUsername ?? null,
       safePictureUrl(profile.picture) ?? null,
       profile.bio ?? null,
-      membership?.tier ?? null,
-      membership?.expiresAt ?? null,
-      membership?.status ?? 'UNKNOWN',
-      membership !== undefined,
-      verification?.level ?? null,
-      verification?.tier ?? null,
-      verification?.status ?? 'UNKNOWN',
-      verification !== undefined,
+      membership.tier,
+      membership.expiresAt,
+      membership.status,
+      membership.scopeGranted,
+      verification.level,
+      verification.tier,
+      verification.status,
+      verification.scopeGranted,
     ],
-  );
-}
-
-export async function markBhidClaimsUnknown(subject: string) {
-  await db.query(
-    `UPDATE bhid_profile_cache
-     SET membership_tier = NULL,
-         membership_expires_at = NULL,
-         membership_claim_status = 'UNKNOWN',
-         verification_level = NULL,
-         verification_tier = NULL,
-         verification_claim_status = 'UNKNOWN'
-     WHERE bhid_sub = $1`,
-    [subject],
   );
 }
 
@@ -550,6 +580,8 @@ async function getCachedBhidProfiles(
        p.preferred_username,
        p.picture,
        p.bio,
+       p.membership_tier,
+       p.membership_claim_status,
        p.verification_level,
        p.verification_tier,
        p.verification_claim_status
