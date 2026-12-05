@@ -1,9 +1,11 @@
 import Link from 'next/link';
+import { Flag } from 'lucide-react';
 
 import { getCurrentBhidProfile } from '@/lib/bhid/profile';
 import { getLinkedUser } from '@/lib/linked-user';
 import { getUnreadNotificationCount } from '@/models/notification.js';
 import { getUnreadMessageCount } from '@/models/messaging.js';
+import { hasPermission } from '@/lib/authorization';
 
 import IdentityAvatar from './IdentityAvatar';
 import NavIcon, { type NavIconName } from './NavIcon';
@@ -86,6 +88,13 @@ export default async function SiteHeader() {
             <Link href="/users" className="nav-item">
               <NavIcon name="users" />
               <span>Users</span>
+            </Link>
+          )}
+
+          {hasPermission(user, 'content.moderate') && (
+            <Link href="/reports" className="nav-item">
+              <Flag aria-hidden="true" />
+              <span>Reports</span>
             </Link>
           )}
         </nav>

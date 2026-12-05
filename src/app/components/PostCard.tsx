@@ -19,6 +19,7 @@ import SharePostButton from './SharePostButton';
 import ConfirmDeletePost from './ConfirmDeletePost';
 import ViewTracker from './ViewTracker';
 import PostContent from './PostContent';
+import ReportPostButton from './ReportPostButton';
 
 // ==================== POST TYPE ====================
 
@@ -360,6 +361,9 @@ export default function PostCard({
 
         {/* SHARE */}
         <SharePostButton tweetId={tweetId} />
+
+        {/* REPORT */}
+        {!isOwner && <ReportPostButton tweetId={tweetId} />}
 
         {/* OWNER ACTIONS */}
         {canManagePost && (
