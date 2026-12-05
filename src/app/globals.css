@@ -469,15 +469,33 @@
 }
 
 .report-post-dialog {
-  width: min(100% - 2rem, 34rem);
+  width: min(calc(100% - 32px), 600px);
+  max-width: 600px;
   max-height: min(90vh, 48rem);
+  box-sizing: border-box;
+  margin: auto;
+  overflow-x: hidden;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 1.25rem;
   color: var(--text);
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 1rem;
   box-shadow: 0 1rem 3rem rgb(0 0 0 / 20%);
+}
+
+.report-post-dialog form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
 }
 
 .report-post-dialog::backdrop {
@@ -503,8 +521,11 @@
 
 .report-reasons {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.65rem;
-  margin: 0 0 1.25rem;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
   padding: 0;
   border: 0;
 }
@@ -519,6 +540,8 @@
   grid-template-columns: 1.15rem minmax(0, 1fr);
   align-items: start;
   gap: 0.75rem;
+  min-width: 0;
+  box-sizing: border-box;
   padding: 0.75rem;
   border: 1px solid var(--border);
   border-radius: 0.75rem;
@@ -551,6 +574,7 @@
 
 .report-reason-copy strong {
   font-size: 0.95rem;
+  overflow-wrap: anywhere;
 }
 
 .report-reason-description {
@@ -559,29 +583,35 @@
   line-height: 1.4;
 }
 
+.report-details-field {
+  display: grid;
+  gap: 0.45rem;
+  min-width: 0;
+}
+
 .report-details-label {
-  display: block;
-  margin-bottom: 0.5rem;
   font-weight: 600;
 }
 
 .report-post-dialog textarea {
   display: block;
   width: 100%;
-  margin-top: 0.45rem;
-  padding: 0.7rem;
+  min-width: 0;
+  min-height: 7.5rem;
   box-sizing: border-box;
+  margin: 0;
+  padding: 0.7rem;
   color: var(--text);
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: 0.55rem;
+  font: inherit;
   resize: vertical;
 }
 
-.report-post-dialog small {
-  display: block;
-  margin-top: 0.25rem;
+.report-details-counter {
   color: var(--text-muted);
+  font-size: 0.85rem;
   text-align: right;
 }
 
@@ -594,6 +624,8 @@
 
 .report-dialog-actions button {
   min-height: 2.75rem;
+  min-width: 0;
+  white-space: normal;
 }
 
 .report-dialog-actions .report-cancel-button {

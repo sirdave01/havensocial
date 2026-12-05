@@ -145,18 +145,20 @@ export default function ReportPostButton({
             })}
           </fieldset>
 
-          <label className="report-details-label" htmlFor={`report-details-${tweetId}`}>
-            Optional explanation
-          </label>
-          <textarea
-            id={`report-details-${tweetId}`}
-            value={details}
-            maxLength={1000}
-            rows={4}
-            disabled={busy}
-            onChange={(event) => setDetails(event.target.value)}
-          />
-          <small>{details.length}/1000</small>
+          <div className="report-details-field">
+            <label className="report-details-label" htmlFor={`report-details-${tweetId}`}>
+              Optional explanation
+            </label>
+            <textarea
+              id={`report-details-${tweetId}`}
+              value={details}
+              maxLength={1000}
+              rows={5}
+              disabled={busy}
+              onChange={(event) => setDetails(event.target.value)}
+            />
+            <small className="report-details-counter">{details.length}/1000</small>
+          </div>
 
           {error && <p className="report-error" role="alert">{error}</p>}
 
