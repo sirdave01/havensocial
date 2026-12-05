@@ -5,6 +5,7 @@ import { requireLinkedUser } from '@/lib/linked-user';
 import { getUserProfile } from '../../../../models/users.js';
 import { getFollowing } from '../../../../models/follow.js';
 import IdentityAvatar from '../../../components/IdentityAvatar';
+import VerificationBadge from '../../../components/VerificationBadge';
 
 type FollowingRow = Record<string, unknown> & {
   users_id: string | number;
@@ -72,9 +73,18 @@ export default async function FollowingPage({
                     textDecoration: 'none',
                   }}
                 >
-                  <strong style={{ overflowWrap: 'anywhere' }}>
-                    {bhidProfile?.name || 'HavenSocial user'}
-                  </strong>
+                  <span className="identity-name-row">
+                    <strong style={{ overflowWrap: 'anywhere' }}>
+                      {bhidProfile?.name || 'HavenSocial user'}
+                    </strong>
+                    {bhidProfile && (
+                      <VerificationBadge
+                        level={bhidProfile.verificationLevel}
+                        tier={bhidProfile.verificationTier}
+                        claimStatus={bhidProfile.verificationClaimStatus}
+                      />
+                    )}
+                  </span>
                   <span style={{ color: 'var(--text-muted)', fontSize: '0.9rem', overflowWrap: 'anywhere' }}>
                     {bhidProfile?.preferredUsername
                       ? `@${bhidProfile.preferredUsername}`

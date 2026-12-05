@@ -8,6 +8,7 @@ import FollowButton from '../../components/FollowButton';
 import IdentityAvatar from '../../components/IdentityAvatar';
 import MessageProfileButton from '../../components/MessageProfileButton';
 import PostCard, { type Post } from '../../components/PostCard';
+import VerificationBadge from '../../components/VerificationBadge';
 
 const PAGE_SIZE = 20;
 const MAX_PAGE = 10000;
@@ -70,7 +71,16 @@ export default async function ProfilePage({
         <div className="profile-identity">
           <IdentityAvatar src={bhidProfile?.picture} className="profile-avatar" />
           <div className="profile-heading">
-            <h1>{bhidProfile?.name || 'HavenSocial user'}</h1>
+            <div className="profile-name-row">
+              <h1>{bhidProfile?.name || 'HavenSocial user'}</h1>
+              {bhidProfile && (
+                <VerificationBadge
+                  level={bhidProfile.verificationLevel}
+                  tier={bhidProfile.verificationTier}
+                  claimStatus={bhidProfile.verificationClaimStatus}
+                />
+              )}
+            </div>
             <p>
               {bhidProfile?.preferredUsername
                 ? `@${bhidProfile.preferredUsername}`

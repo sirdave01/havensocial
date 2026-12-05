@@ -47,6 +47,38 @@
   object-fit: cover;
 }
 
+.nav-profile-identity {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.15rem;
+}
+
+.profile-name-row {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.identity-name-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  min-width: 0;
+}
+
+.profile-name-row h1 {
+  margin: 0;
+}
+
+.verification-badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent);
+  vertical-align: middle;
+}
+
 .nav-logout {
   width: auto;
   margin: 0;

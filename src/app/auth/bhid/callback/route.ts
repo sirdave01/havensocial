@@ -8,12 +8,13 @@ import {
   getHavenSocialOrigin,
 } from '@/lib/bhid';
 
-import { upsertBhidUser } from '@/lib/bhid-user';
+import { findBhidUser, upsertBhidUser } from '@/lib/bhid-user';
 
 import {
+  getCachedBhidProfile,
   resolveBhidProfileWithDiagnostic,
   saveBhidProfileSnapshot,
-  markBhidMembershipUnknown,
+  markBhidClaimsUnknown,
   BhidUserInfoError,
 } from '@/lib/bhid/profile';
 
@@ -108,41 +109,85 @@ export async function GET(request: NextRequest) {
       );
     }
 
+    // Do not provision accounts until trusted UserInfo has been verified.
+    const linkedUser = await findBhidUser(idTokenClaims.sub);
+
+    if (linkedUser && linkedUser.app_status !== 'ACTIVE') {
+      await session.save();
+
+      return NextResponse.redirect(
+        new URL('/login?error=account_unavailable', getHavenSocialOrigin()),
+      );
+    }
+
     // Retrieve the profile authorized by the signing-in user.
     callbackStage = 'userinfo';
 
     const membershipScopeGranted =
       tokens.scope === undefined ||
       tokens.scope.split(/\s+/).includes('membership');
+    const verificationScopeGranted =
+      tokens.scope === undefined ||
+      tokens.scope.split(/\s+/).includes('verification');
 
-    let profileResult;
+    let profile;
+    let membership;
+    let verification;
+    let userInfoSucceeded = false;
 
     try {
-      profileResult = await resolveBhidProfileWithDiagnostic(
+      const profileResult = await resolveBhidProfileWithDiagnostic(
         config,
         tokens.access_token,
         idTokenClaims.sub,
         membershipScopeGranted,
+        verificationScopeGranted,
       );
+
+      profile = profileResult.profile;
+      membership = profileResult.membership;
+      verification = profileResult.verification;
+      userInfoSucceeded = true;
+
+      if (process.env.NODE_ENV !== 'production') {
+        console.info('BHID UserInfo diagnostic:', profileResult.diagnostic);
+      }
     } catch (error) {
       try {
-        await markBhidMembershipUnknown(idTokenClaims.sub);
+        await markBhidClaimsUnknown(idTokenClaims.sub);
       } catch (cacheError) {
-        console.error('Could not invalidate BHID membership cache:', {
+        console.error('Could not invalidate BHID claim cache:', {
           errorName:
             cacheError instanceof Error
               ? cacheError.name
               : 'NonError',
         });
+        throw cacheError;
       }
 
-      throw error;
-    }
+      const isSubjectMismatch =
+        error instanceof BhidUserInfoError &&
+        error.diagnostic.succeeded &&
+        !error.diagnostic.subjectMatches;
 
-    const { profile, membership, diagnostic } = profileResult;
+      if (isSubjectMismatch || !linkedUser) {
+        throw error;
+      }
 
-    if (process.env.NODE_ENV !== 'production') {
-      console.info('BHID UserInfo diagnostic:', diagnostic);
+      const cachedProfile = await getCachedBhidProfile(idTokenClaims.sub);
+
+      if (!cachedProfile) {
+        throw error;
+      }
+
+      console.warn('BHID UserInfo failed; using cached profile for existing account:', {
+        errorName:
+          error instanceof Error
+            ? error.name
+            : 'NonError',
+      });
+
+      profile = cachedProfile;
     }
 
     // Create or retrieve the HavenSocial account.
@@ -162,9 +207,11 @@ export async function GET(request: NextRequest) {
     }
 
     // Persist the user's BHID profile independently of their session.
-    callbackStage = 'profile_cache';
+    if (userInfoSucceeded) {
+      callbackStage = 'profile_cache';
 
-    await saveBhidProfileSnapshot(profile, membership);
+      await saveBhidProfileSnapshot(profile, membership, verification);
+    }
 
     // Calculate BHID access-token expiry.
     const expiresIn = tokens.expiresIn();

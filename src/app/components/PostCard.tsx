@@ -20,6 +20,7 @@ import ConfirmDeletePost from './ConfirmDeletePost';
 import ViewTracker from './ViewTracker';
 import PostContent from './PostContent';
 import ReportPostButton from './ReportPostButton';
+import VerificationBadge from './VerificationBadge';
 
 // ==================== POST TYPE ====================
 
@@ -192,7 +193,16 @@ export default function PostCard({
 
           {resharerHref ? (
             <Link href={resharerHref}>
-              {resharedBy?.name || 'HavenSocial user'}
+              <span className="identity-name-row">
+                {resharedBy?.name || 'HavenSocial user'}
+                {resharedBy && (
+                  <VerificationBadge
+                    level={resharedBy.verificationLevel}
+                    tier={resharedBy.verificationTier}
+                    claimStatus={resharedBy.verificationClaimStatus}
+                  />
+                )}
+              </span>
 
               {resharedBy?.preferredUsername && (
                 <span className="reshare-username">
@@ -223,6 +233,13 @@ export default function PostCard({
           {replyToProfileHref ? (
             <Link href={replyToProfileHref}>
               @{replyToUsername || 'original author'}
+              {replyToAuthor && (
+                <VerificationBadge
+                  level={replyToAuthor.verificationLevel}
+                  tier={replyToAuthor.verificationTier}
+                  claimStatus={replyToAuthor.verificationClaimStatus}
+                />
+              )}
             </Link>
           ) : (
             <span>a HavenSocial user</span>
@@ -249,9 +266,16 @@ export default function PostCard({
 
         <div className="post-author-row">
           <Link href={profileHref} className="post-author">
-            <strong>
-              {author?.name || 'HavenSocial user'}
-            </strong>
+            <span className="identity-name-row">
+              <strong>{author?.name || 'HavenSocial user'}</strong>
+              {author && (
+                <VerificationBadge
+                  level={author.verificationLevel}
+                  tier={author.verificationTier}
+                  claimStatus={author.verificationClaimStatus}
+                />
+              )}
+            </span>
 
             {author?.preferredUsername && (
               <span>

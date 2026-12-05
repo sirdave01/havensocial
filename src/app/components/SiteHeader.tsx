@@ -12,6 +12,7 @@ import NavIcon, { type NavIconName } from './NavIcon';
 import NotificationNavItem from './NotificationNavItem';
 import MessagesNavItem from './MessagesNavItem';
 import ThemeToggle from './ThemeToggle';
+import VerificationBadge from './VerificationBadge';
 
 const navigation: { href: string; label: string; icon: NavIconName }[] = [
   { href: '/feed', label: 'Home', icon: 'home' },
@@ -77,7 +78,18 @@ export default async function SiteHeader() {
             return (
               <Link href={href} className="nav-item" key={item.label}>
                 {item.label === 'Profile'
-                  ? <IdentityAvatar src={profile?.picture} className="nav-avatar" />
+                  ? (
+                    <span className="nav-profile-identity">
+                      <IdentityAvatar src={profile?.picture} className="nav-avatar" />
+                      {profile && (
+                        <VerificationBadge
+                          level={profile.verificationLevel}
+                          tier={profile.verificationTier}
+                          claimStatus={profile.verificationClaimStatus}
+                        />
+                      )}
+                    </span>
+                  )
                   : <NavIcon name={item.icon} />}
                 <span>{item.label}</span>
               </Link>

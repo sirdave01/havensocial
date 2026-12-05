@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
+import VerificationBadge from './VerificationBadge';
 
 export type NotificationListItem = {
   id: string;
@@ -9,6 +10,9 @@ export type NotificationListItem = {
   actorName: string;
   actorUsername: string | null;
   actorPicture: string | null;
+  actorVerificationLevel: number | null;
+  actorVerificationTier: string | null;
+  actorVerificationClaimStatus: string;
   type: string;
   tweetId: string | null;
   conversationId: string | null;
@@ -268,6 +272,11 @@ export default function NotificationList({
                       href={`/profile/${encodeURIComponent(notification.actorSub)}`}
                     >
                       <strong>{notification.actorName}</strong>
+                      <VerificationBadge
+                        level={notification.actorVerificationLevel}
+                        tier={notification.actorVerificationTier}
+                        claimStatus={notification.actorVerificationClaimStatus}
+                      />
                     </Link>
                   ) : (
                     <strong>{notification.actorName}</strong>

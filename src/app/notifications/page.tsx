@@ -37,6 +37,10 @@ export default async function NotificationsPage() {
         actorName: actorProfile?.name || 'HavenSocial user',
         actorUsername: actorProfile?.preferredUsername ?? null,
         actorPicture: actorProfile?.picture ?? null,
+        actorVerificationLevel: actorProfile?.verificationLevel ?? null,
+        actorVerificationTier: actorProfile?.verificationTier ?? null,
+        actorVerificationClaimStatus:
+          actorProfile?.verificationClaimStatus ?? 'UNKNOWN',
         type: String(notification.type),
         tweetId: notification.tweet_id == null ? null : String(notification.tweet_id),
         conversationId: notification.conversation_id == null

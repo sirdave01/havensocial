@@ -4,6 +4,7 @@ import { getBhidProfiles } from '@/lib/bhid/profile';
 import { requireLinkedUser } from '@/lib/linked-user';
 import { db } from '../../models/db.js';
 import IdentityAvatar from '../components/IdentityAvatar';
+import VerificationBadge from '../components/VerificationBadge';
 
 const MIN_SEARCH_LENGTH = 2;
 const MAX_QUERY_LENGTH = 100;
@@ -103,7 +104,16 @@ export default async function SearchPage({
                   className="post-author"
                   style={{ minWidth: 0, display: 'flex', flexDirection: 'column' }}
                 >
-                  <strong>{profile?.name || 'HavenSocial user'}</strong>
+                  <span className="identity-name-row">
+                    <strong>{profile?.name || 'HavenSocial user'}</strong>
+                    {profile && (
+                      <VerificationBadge
+                        level={profile.verificationLevel}
+                        tier={profile.verificationTier}
+                        claimStatus={profile.verificationClaimStatus}
+                      />
+                    )}
+                  </span>
                   <span>
                     {profile?.preferredUsername
                       ? `@${profile.preferredUsername}`

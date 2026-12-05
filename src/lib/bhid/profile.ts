@@ -3,9 +3,6 @@ import * as oidc from 'openid-client';
 import type { UserInfoResponse } from 'openid-client';
 
 import { db } from '../../models/db.js';
-import { getHavenSession, hashAppSessionToken } from '../session';
-import { getBhidConfiguration } from '../bhid';
-import { decryptBhidAccessToken } from './token-vault';
 
 // ==================== PROFILE TYPES ====================
 
@@ -15,6 +12,9 @@ export type BhidProfile = {
   preferredUsername?: string;
   picture?: string;
   bio?: string;
+  verificationLevel: number | null;
+  verificationTier: string | null;
+  verificationClaimStatus: BhidVerificationClaimStatus;
 };
 
 export type BhidMembershipTier =
@@ -37,6 +37,18 @@ export type BhidMembershipClaims = {
   status: BhidMembershipClaimStatus;
 };
 
+export type BhidVerificationClaimStatus =
+  | 'VALID'
+  | 'MISSING'
+  | 'INVALID'
+  | 'UNKNOWN';
+
+export type BhidVerificationClaims = {
+  level: number | null;
+  tier: string | null;
+  status: BhidVerificationClaimStatus;
+};
+
 export type BhidUserInfoDiagnostic = {
   httpStatus: number;
   succeeded: boolean;
@@ -55,12 +67,9 @@ type CachedBhidProfileRow = {
   preferred_username: string | null;
   picture: string | null;
   bio: string | null;
-};
-
-type LegacyBhidSessionRow = {
-  bhid_sub: string;
-  session_id: string;
-  bhid_access_token_enc: string;
+  verification_level: number | null;
+  verification_tier: string | null;
+  verification_claim_status: BhidVerificationClaimStatus;
 };
 
 // ==================== ERRORS ====================
@@ -112,6 +121,9 @@ function profileFromUserInfo(
       stringClaim(userInfo, 'picture'),
     ),
     bio: stringClaim(userInfo, 'bio'),
+    verificationLevel: null,
+    verificationTier: null,
+    verificationClaimStatus: 'UNKNOWN',
   };
 }
 
@@ -132,13 +144,13 @@ function isBhidMembershipTier(
   );
 }
 
-function parseMembershipExpiry(value: unknown): Date | null {
+export function parseMembershipExpiry(value: unknown): Date | null {
   if (typeof value !== 'string') {
     return null;
   }
 
   const parts =
-    /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|([+-])(\d{2}):(\d{2}))$/.exec(
+    /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|[+-]\d{2}:\d{2})$/.exec(
       value,
     );
 
@@ -150,8 +162,11 @@ function parseMembershipExpiry(value: unknown): Date | null {
   const hour = Number(parts[4]);
   const minute = Number(parts[5]);
   const second = Number(parts[6]);
-  const offsetHour = parts[9] ? Number(parts[9]) : 0;
-  const offsetMinute = parts[10] ? Number(parts[10]) : 0;
+  const timezone = parts[7];
+  const offsetHour =
+    timezone === 'Z' ? 0 : Number(timezone.slice(1, 3));
+  const offsetMinute =
+    timezone === 'Z' ? 0 : Number(timezone.slice(4, 6));
   const leapYear =
     year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
   const daysInMonth = [
@@ -218,6 +233,35 @@ function membershipFromUserInfo(
   return { tier, expiresAt, status: 'VALID' };
 }
 
+function verificationFromUserInfo(
+  claims: Record<string, unknown>,
+  scopeGranted: boolean,
+): BhidVerificationClaims {
+  if (
+    !scopeGranted ||
+    !Object.hasOwn(claims, 'verification_level') ||
+    !Object.hasOwn(claims, 'verification_tier')
+  ) {
+    return { level: null, tier: null, status: 'MISSING' };
+  }
+
+  const level = claims.verification_level;
+  const tier = claims.verification_tier;
+
+  if (
+    typeof level !== 'number' ||
+    !Number.isInteger(level) ||
+    level < 0 ||
+    level > 4 ||
+    typeof tier !== 'string' ||
+    tier.trim().length === 0
+  ) {
+    return { level: null, tier: null, status: 'INVALID' };
+  }
+
+  return { level, tier, status: 'VALID' };
+}
+
 function profileFromCache(
   row: CachedBhidProfileRow,
 ): BhidProfile {
@@ -227,6 +271,9 @@ function profileFromCache(
     preferredUsername: row.preferred_username ?? undefined,
     picture: safePictureUrl(row.picture),
     bio: row.bio ?? undefined,
+    verificationLevel: row.verification_level,
+    verificationTier: row.verification_tier,
+    verificationClaimStatus: row.verification_claim_status,
   };
 }
 
@@ -263,10 +310,12 @@ export async function resolveBhidProfileWithDiagnostic(
   config: oidc.Configuration,
   accessToken: string,
   expectedSubject: string,
-  membershipScopeGranted = true,
+  membershipScopeGranted: boolean,
+  verificationScopeGranted: boolean,
 ): Promise<{
   profile: BhidProfile;
   membership: BhidMembershipClaims;
+  verification: BhidVerificationClaims;
   diagnostic: BhidUserInfoDiagnostic;
 }> {
   const endpoint = config.serverMetadata().userinfo_endpoint;
@@ -337,6 +386,10 @@ export async function resolveBhidProfileWithDiagnostic(
       claimRecord,
       membershipScopeGranted,
     ),
+    verification: verificationFromUserInfo(
+      claimRecord,
+      verificationScopeGranted,
+    ),
     diagnostic,
   };
 }
@@ -351,6 +404,8 @@ export async function resolveBhidProfile(
       config,
       accessToken,
       expectedSubject,
+      false,
+      false,
     );
 
   return profile;
@@ -369,6 +424,7 @@ export async function resolveBhidProfile(
 export async function saveBhidProfileSnapshot(
   profile: BhidProfile,
   membership?: BhidMembershipClaims,
+  verification?: BhidVerificationClaims,
 ) {
   if (!profile.sub) {
     throw new Error(
@@ -387,12 +443,18 @@ export async function saveBhidProfileSnapshot(
        membership_tier,
        membership_expires_at,
        membership_claim_status,
-       membership_synced_at
+       membership_synced_at,
+       verification_level,
+       verification_tier,
+       verification_claim_status,
+       verification_synced_at
      )
      VALUES (
        $1, $2, $3, $4, $5, CURRENT_TIMESTAMP,
        $6, $7, $8,
-       CASE WHEN $9::boolean THEN CURRENT_TIMESTAMP ELSE NULL END
+       CASE WHEN $9::boolean THEN CURRENT_TIMESTAMP ELSE NULL END,
+       $10, $11, $12,
+       CASE WHEN $13::boolean THEN CURRENT_TIMESTAMP ELSE NULL END
      )
      ON CONFLICT (bhid_sub)
      DO UPDATE SET
@@ -416,6 +478,22 @@ export async function saveBhidProfileSnapshot(
        membership_synced_at = CASE
          WHEN $9::boolean THEN CURRENT_TIMESTAMP
          ELSE bhid_profile_cache.membership_synced_at
+       END,
+       verification_level = CASE
+         WHEN $13::boolean THEN EXCLUDED.verification_level
+         ELSE bhid_profile_cache.verification_level
+       END,
+       verification_tier = CASE
+         WHEN $13::boolean THEN EXCLUDED.verification_tier
+         ELSE bhid_profile_cache.verification_tier
+       END,
+       verification_claim_status = CASE
+         WHEN $13::boolean THEN EXCLUDED.verification_claim_status
+         ELSE bhid_profile_cache.verification_claim_status
+       END,
+       verification_synced_at = CASE
+         WHEN $13::boolean THEN CURRENT_TIMESTAMP
+         ELSE bhid_profile_cache.verification_synced_at
        END`,
     [
       profile.sub,
@@ -427,16 +505,23 @@ export async function saveBhidProfileSnapshot(
       membership?.expiresAt ?? null,
       membership?.status ?? 'UNKNOWN',
       membership !== undefined,
+      verification?.level ?? null,
+      verification?.tier ?? null,
+      verification?.status ?? 'UNKNOWN',
+      verification !== undefined,
     ],
   );
 }
 
-export async function markBhidMembershipUnknown(subject: string) {
+export async function markBhidClaimsUnknown(subject: string) {
   await db.query(
     `UPDATE bhid_profile_cache
      SET membership_tier = NULL,
          membership_expires_at = NULL,
-         membership_claim_status = 'UNKNOWN'
+         membership_claim_status = 'UNKNOWN',
+         verification_level = NULL,
+         verification_tier = NULL,
+         verification_claim_status = 'UNKNOWN'
      WHERE bhid_sub = $1`,
     [subject],
   );
@@ -464,7 +549,10 @@ async function getCachedBhidProfiles(
        p.name,
        p.preferred_username,
        p.picture,
-       p.bio
+       p.bio,
+       p.verification_level,
+       p.verification_tier,
+       p.verification_claim_status
      FROM bhid_profile_cache p
      JOIN users u
        ON u.bhid_sub = p.bhid_sub
@@ -483,136 +571,25 @@ async function getCachedBhidProfiles(
   return profiles;
 }
 
+export async function getCachedBhidProfile(
+  subject: string,
+): Promise<BhidProfile | null> {
+  const profiles = await getCachedBhidProfiles([subject]);
+  return profiles.get(subject) ?? null;
+}
+
 // ==================== CURRENT USER PROFILE ====================
 
 /**
  * Returns the current user's profile.
  *
- * Cached information remains available when the BHID token
- * expires. When a valid token exists, the profile is refreshed
- * and its snapshot is updated.
+ * UserInfo is synchronized during the validated BHID callback.
+ * Rendering reads the saved snapshot and never calls UserInfo.
  */
 export async function getCurrentBhidProfile(
   expectedSubject: string,
 ): Promise<BhidProfile | null> {
-  const cachedProfiles =
-    await getCachedBhidProfiles([expectedSubject]);
-
-  const cachedProfile =
-    cachedProfiles.get(expectedSubject) ?? null;
-
-  const session = await getHavenSession();
-
-  if (!session.appSessionToken) {
-    return cachedProfile;
-  }
-
-  const result = await db.query<{
-    session_id: string;
-    bhid_access_token_enc: string | null;
-    bhid_access_token_expires_at: Date | string | null;
-  }>(
-    `SELECT
-       s.session_id,
-       s.bhid_access_token_enc,
-       s.bhid_access_token_expires_at
-     FROM app_sessions s
-     JOIN users u
-       ON u.users_id = s.user_id
-     WHERE s.session_token_hash = $1
-       AND s.revoked_at IS NULL
-       AND s.expires_at > CURRENT_TIMESTAMP
-       AND u.app_status = 'ACTIVE'
-       AND u.bhid_sub = $2`,
-    [
-      hashAppSessionToken(session.appSessionToken),
-      expectedSubject,
-    ],
-  );
-
-  const row = result.rows[0];
-
-  if (!row?.bhid_access_token_enc) {
-    return cachedProfile;
-  }
-
-  if (
-    row.bhid_access_token_expires_at &&
-    new Date(
-      row.bhid_access_token_expires_at,
-    ).valueOf() <= Date.now()
-  ) {
-    await db.query(
-      `UPDATE app_sessions
-       SET bhid_access_token_enc = NULL,
-           bhid_access_token_expires_at = NULL
-       WHERE session_id = $1`,
-      [row.session_id],
-    );
-
-    return cachedProfile;
-  }
-
-  try {
-    const accessToken = decryptBhidAccessToken(
-      row.bhid_access_token_enc,
-      row.session_id,
-    );
-
-    const config = await getBhidConfiguration();
-
-    const profile = await resolveBhidProfile(
-      config,
-      accessToken,
-      expectedSubject,
-    );
-
-    try {
-      await saveBhidProfileSnapshot(profile);
-    } catch (error) {
-      console.error(
-        'Could not refresh current BHID profile cache:',
-        {
-          errorName:
-            error instanceof Error
-              ? error.name
-              : 'NonError',
-        },
-      );
-    }
-
-    return profile;
-  } catch (error) {
-    if (error instanceof BhidUserInfoError) {
-      console.warn('BHID UserInfo request failed:', {
-        status: error.diagnostic.httpStatus,
-      });
-
-      if (error.diagnostic.httpStatus === 401) {
-        await db.query(
-          `UPDATE app_sessions
-           SET bhid_access_token_enc = NULL,
-               bhid_access_token_expires_at = NULL
-           WHERE session_id = $1`,
-          [row.session_id],
-        );
-      }
-
-      return cachedProfile;
-    }
-
-    console.warn(
-      'Could not refresh current BHID profile:',
-      {
-        errorName:
-          error instanceof Error
-            ? error.name
-            : 'NonError',
-      },
-    );
-
-    return cachedProfile;
-  }
+  return getCachedBhidProfile(expectedSubject);
 }
 
 // ==================== MULTIPLE USER PROFILES ====================
@@ -621,14 +598,8 @@ export async function getCurrentBhidProfile(
  * Retrieves profiles for feed authors, reply authors,
  * reshare authors, followers and following accounts.
  *
- * 1. Reads saved profiles first.
- * 2. Identifies profiles that are missing.
- * 3. Attempts to retrieve missing profiles using existing,
- *    active HavenSocial sessions with usable BHID tokens.
- * 4. Saves successfully retrieved profiles into Neon.
- *
- * Once a profile has been cached, its owner's active session
- * is no longer needed for subsequent display.
+ * Reads saved profiles without calling BHID UserInfo during
+ * feed, search, notification, or profile rendering.
  */
 export async function getBhidProfiles(
   subjects: string[],
@@ -645,118 +616,5 @@ export async function getBhidProfiles(
     ),
   ];
 
-  const profiles =
-    await getCachedBhidProfiles(uniqueSubjects);
-
-  const missingSubjects = uniqueSubjects.filter(
-    (subject) => !profiles.has(subject),
-  );
-
-  if (!missingSubjects.length) {
-    return profiles;
-  }
-
-  // Find existing usable BHID access tokens for missing profiles.
-  const result = await db.query<LegacyBhidSessionRow>(
-    `SELECT DISTINCT ON (u.bhid_sub)
-       u.bhid_sub,
-       s.session_id,
-       s.bhid_access_token_enc
-     FROM users u
-     JOIN app_sessions s
-       ON s.user_id = u.users_id
-     WHERE u.bhid_sub = ANY($1::text[])
-       AND u.app_status = 'ACTIVE'
-       AND s.revoked_at IS NULL
-       AND s.expires_at > CURRENT_TIMESTAMP
-       AND s.bhid_access_token_enc IS NOT NULL
-       AND (
-         s.bhid_access_token_expires_at IS NULL
-         OR s.bhid_access_token_expires_at > CURRENT_TIMESTAMP
-       )
-     ORDER BY
-       u.bhid_sub,
-       s.bhid_access_token_expires_at DESC NULLS LAST,
-       s.expires_at DESC`,
-    [missingSubjects],
-  );
-
-  if (!result.rows.length) {
-    return profiles;
-  }
-
-  let config: oidc.Configuration;
-
-  try {
-    config = await getBhidConfiguration();
-  } catch (error) {
-    console.warn(
-      'Could not initialize BHID profile lookup:',
-      {
-        errorName:
-          error instanceof Error
-            ? error.name
-            : 'NonError',
-      },
-    );
-
-    return profiles;
-  }
-
-  await Promise.all(
-    result.rows.map(async (row) => {
-      try {
-        // Decrypt this user's existing BHID access token.
-        const accessToken = decryptBhidAccessToken(
-          row.bhid_access_token_enc,
-          row.session_id,
-        );
-
-        // Retrieve the profile for the matching BHID subject.
-        // IMPORTANT: Use accessToken, not tokens.accessToken.
-        const profile = await resolveBhidProfile(
-          config,
-          accessToken,
-          row.bhid_sub,
-        );
-
-        // Make the profile immediately available to the caller.
-        profiles.set(row.bhid_sub, profile);
-
-        // Persist the profile for future offline display.
-        try {
-          await saveBhidProfileSnapshot(profile);
-        } catch (error) {
-          console.error(
-            'Could not save BHID profile snapshot:',
-            {
-              subject: row.bhid_sub,
-              errorName:
-                error instanceof Error
-                  ? error.name
-                  : 'NonError',
-            },
-          );
-        }
-      } catch (error) {
-        console.warn(
-          'Could not resolve a BHID post author profile:',
-          {
-            subject: row.bhid_sub,
-            errorName:
-              error instanceof Error
-                ? error.name
-                : 'NonError',
-            ...(error instanceof BhidUserInfoError
-              ? {
-                  status: error.diagnostic.httpStatus,
-                }
-              : {}),
-          },
-        );
-      }
-    }),
-  );
-
-  return profiles;
+  return getCachedBhidProfiles(uniqueSubjects);
 }

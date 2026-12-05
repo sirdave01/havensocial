@@ -1,5 +1,19 @@
 import { db } from '../models/db.js';
 
+export async function findBhidUser(subject: string) {
+  const normalizedSubject = subject.trim();
+  if (!normalizedSubject) throw new Error('BHID identity response did not contain a subject');
+
+  const result = await db.query(
+    `SELECT users_id, bhid_sub, app_status
+     FROM users
+     WHERE bhid_sub = $1`,
+    [normalizedSubject],
+  );
+
+  return result.rows[0] ?? null;
+}
+
 export async function upsertBhidUser(subject: string) {
   const normalizedSubject = subject.trim();
   if (!normalizedSubject) throw new Error('BHID identity response did not contain a subject');
