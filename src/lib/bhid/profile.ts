@@ -17,6 +17,26 @@ export type BhidProfile = {
   bio?: string;
 };
 
+export type BhidMembershipTier =
+  | 'BASIC'
+  | 'PREMIUM'
+  | 'GOLD'
+  | 'PLATINUM'
+  | 'DIAMOND';
+
+export type BhidMembershipClaimStatus =
+  | 'VALID'
+  | 'EXPIRED'
+  | 'MISSING'
+  | 'INVALID'
+  | 'UNKNOWN';
+
+export type BhidMembershipClaims = {
+  tier: BhidMembershipTier | null;
+  expiresAt: Date | null;
+  status: BhidMembershipClaimStatus;
+};
+
 export type BhidUserInfoDiagnostic = {
   httpStatus: number;
   succeeded: boolean;
@@ -95,6 +115,109 @@ function profileFromUserInfo(
   };
 }
 
+const membershipTiers = new Set<string>([
+  'BASIC',
+  'PREMIUM',
+  'GOLD',
+  'PLATINUM',
+  'DIAMOND',
+]);
+
+function isBhidMembershipTier(
+  value: unknown,
+): value is BhidMembershipTier {
+  return (
+    typeof value === 'string' &&
+    membershipTiers.has(value)
+  );
+}
+
+function parseMembershipExpiry(value: unknown): Date | null {
+  if (typeof value !== 'string') {
+    return null;
+  }
+
+  const parts =
+    /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|([+-])(\d{2}):(\d{2}))$/.exec(
+      value,
+    );
+
+  if (!parts) return null;
+
+  const year = Number(parts[1]);
+  const month = Number(parts[2]);
+  const day = Number(parts[3]);
+  const hour = Number(parts[4]);
+  const minute = Number(parts[5]);
+  const second = Number(parts[6]);
+  const offsetHour = parts[9] ? Number(parts[9]) : 0;
+  const offsetMinute = parts[10] ? Number(parts[10]) : 0;
+  const leapYear =
+    year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const daysInMonth = [
+    31,
+    leapYear ? 29 : 28,
+    31,
+    30,
+    31,
+    30,
+    31,
+    31,
+    30,
+    31,
+    30,
+    31,
+  ][month - 1];
+
+  if (
+    !daysInMonth ||
+    day < 1 ||
+    day > daysInMonth ||
+    hour > 23 ||
+    minute > 59 ||
+    second > 59 ||
+    offsetHour > 23 ||
+    offsetMinute > 59
+  ) {
+    return null;
+  }
+
+  const timestamp = Date.parse(value);
+  return Number.isFinite(timestamp) ? new Date(timestamp) : null;
+}
+
+function membershipFromUserInfo(
+  claims: Record<string, unknown>,
+  scopeGranted: boolean,
+): BhidMembershipClaims {
+  if (
+    !scopeGranted ||
+    !Object.hasOwn(claims, 'membership_tier') ||
+    !Object.hasOwn(claims, 'membership_expires_at') ||
+    claims.membership_tier === null ||
+    claims.membership_expires_at === null
+  ) {
+    return { tier: null, expiresAt: null, status: 'MISSING' };
+  }
+
+  const rawTier = claims.membership_tier;
+  const expiresAt = parseMembershipExpiry(
+    claims.membership_expires_at,
+  );
+
+  if (!isBhidMembershipTier(rawTier) || !expiresAt) {
+    return { tier: null, expiresAt: null, status: 'INVALID' };
+  }
+
+  const tier = rawTier;
+
+  if (expiresAt.valueOf() <= Date.now()) {
+    return { tier, expiresAt, status: 'EXPIRED' };
+  }
+
+  return { tier, expiresAt, status: 'VALID' };
+}
+
 function profileFromCache(
   row: CachedBhidProfileRow,
 ): BhidProfile {
@@ -140,8 +263,10 @@ export async function resolveBhidProfileWithDiagnostic(
   config: oidc.Configuration,
   accessToken: string,
   expectedSubject: string,
+  membershipScopeGranted = true,
 ): Promise<{
   profile: BhidProfile;
+  membership: BhidMembershipClaims;
   diagnostic: BhidUserInfoDiagnostic;
 }> {
   const endpoint = config.serverMetadata().userinfo_endpoint;
@@ -189,6 +314,7 @@ export async function resolveBhidProfileWithDiagnostic(
 
   const claimNames = Object.keys(claims);
   const userInfo = claims as UserInfoResponse;
+  const claimRecord = claims as Record<string, unknown>;
 
   const subjectMatches =
     typeof userInfo.sub === 'string' &&
@@ -207,6 +333,10 @@ export async function resolveBhidProfileWithDiagnostic(
 
   return {
     profile: profileFromUserInfo(userInfo),
+    membership: membershipFromUserInfo(
+      claimRecord,
+      membershipScopeGranted,
+    ),
     diagnostic,
   };
 }
@@ -238,6 +368,7 @@ export async function resolveBhidProfile(
  */
 export async function saveBhidProfileSnapshot(
   profile: BhidProfile,
+  membership?: BhidMembershipClaims,
 ) {
   if (!profile.sub) {
     throw new Error(
@@ -252,23 +383,62 @@ export async function saveBhidProfileSnapshot(
        preferred_username,
        picture,
        bio,
-       synced_at
+       synced_at,
+       membership_tier,
+       membership_expires_at,
+       membership_claim_status,
+       membership_synced_at
      )
-     VALUES ($1, $2, $3, $4, $5, CURRENT_TIMESTAMP)
+     VALUES (
+       $1, $2, $3, $4, $5, CURRENT_TIMESTAMP,
+       $6, $7, $8,
+       CASE WHEN $9::boolean THEN CURRENT_TIMESTAMP ELSE NULL END
+     )
      ON CONFLICT (bhid_sub)
      DO UPDATE SET
        name = EXCLUDED.name,
        preferred_username = EXCLUDED.preferred_username,
        picture = EXCLUDED.picture,
        bio = EXCLUDED.bio,
-       synced_at = CURRENT_TIMESTAMP`,
+       synced_at = CURRENT_TIMESTAMP,
+       membership_tier = CASE
+         WHEN $9::boolean THEN EXCLUDED.membership_tier
+         ELSE bhid_profile_cache.membership_tier
+       END,
+       membership_expires_at = CASE
+         WHEN $9::boolean THEN EXCLUDED.membership_expires_at
+         ELSE bhid_profile_cache.membership_expires_at
+       END,
+       membership_claim_status = CASE
+         WHEN $9::boolean THEN EXCLUDED.membership_claim_status
+         ELSE bhid_profile_cache.membership_claim_status
+       END,
+       membership_synced_at = CASE
+         WHEN $9::boolean THEN CURRENT_TIMESTAMP
+         ELSE bhid_profile_cache.membership_synced_at
+       END`,
     [
       profile.sub,
       profile.name ?? null,
       profile.preferredUsername ?? null,
       safePictureUrl(profile.picture) ?? null,
       profile.bio ?? null,
+      membership?.tier ?? null,
+      membership?.expiresAt ?? null,
+      membership?.status ?? 'UNKNOWN',
+      membership !== undefined,
     ],
+  );
+}
+
+export async function markBhidMembershipUnknown(subject: string) {
+  await db.query(
+    `UPDATE bhid_profile_cache
+     SET membership_tier = NULL,
+         membership_expires_at = NULL,
+         membership_claim_status = 'UNKNOWN'
+     WHERE bhid_sub = $1`,
+    [subject],
   );
 }
 

@@ -13,6 +13,7 @@ import { upsertBhidUser } from '@/lib/bhid-user';
 import {
   resolveBhidProfileWithDiagnostic,
   saveBhidProfileSnapshot,
+  markBhidMembershipUnknown,
   BhidUserInfoError,
 } from '@/lib/bhid/profile';
 
@@ -110,12 +111,35 @@ export async function GET(request: NextRequest) {
     // Retrieve the profile authorized by the signing-in user.
     callbackStage = 'userinfo';
 
-    const { profile, diagnostic } =
-      await resolveBhidProfileWithDiagnostic(
+    const membershipScopeGranted =
+      tokens.scope === undefined ||
+      tokens.scope.split(/\s+/).includes('membership');
+
+    let profileResult;
+
+    try {
+      profileResult = await resolveBhidProfileWithDiagnostic(
         config,
         tokens.access_token,
         idTokenClaims.sub,
+        membershipScopeGranted,
       );
+    } catch (error) {
+      try {
+        await markBhidMembershipUnknown(idTokenClaims.sub);
+      } catch (cacheError) {
+        console.error('Could not invalidate BHID membership cache:', {
+          errorName:
+            cacheError instanceof Error
+              ? cacheError.name
+              : 'NonError',
+        });
+      }
+
+      throw error;
+    }
+
+    const { profile, membership, diagnostic } = profileResult;
 
     if (process.env.NODE_ENV !== 'production') {
       console.info('BHID UserInfo diagnostic:', diagnostic);
@@ -140,7 +164,7 @@ export async function GET(request: NextRequest) {
     // Persist the user's BHID profile independently of their session.
     callbackStage = 'profile_cache';
 
-    await saveBhidProfileSnapshot(profile);
+    await saveBhidProfileSnapshot(profile, membership);
 
     // Calculate BHID access-token expiry.
     const expiresIn = tokens.expiresIn();
