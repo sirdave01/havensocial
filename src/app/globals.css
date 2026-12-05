@@ -84,6 +84,173 @@
   vertical-align: middle;
 }
 
+.membership-badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  font-size: 0.7rem;
+  font-weight: 700;
+  line-height: 1;
+  vertical-align: middle;
+}
+
+.creator-rewards-header {
+  margin: 0 0 1.25rem;
+}
+
+.creator-rewards-header h1 {
+  margin: 0.2rem 0 0.4rem;
+}
+
+.creator-rewards-header p {
+  color: var(--text-muted);
+}
+
+.creator-rewards-eyebrow {
+  margin: 0;
+  color: var(--accent) !important;
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.creator-rewards-balances {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+}
+
+.creator-rewards-balance,
+.creator-rewards-panel {
+  min-width: 0;
+  padding: clamp(1rem, 3vw, 1.35rem);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 0.5rem 1.5rem var(--shadow);
+}
+
+.creator-rewards-balance p,
+.creator-rewards-panel p {
+  color: var(--text-muted);
+}
+
+.creator-rewards-balance p {
+  margin: 0 0 0.5rem;
+}
+
+.creator-rewards-balance strong {
+  overflow-wrap: anywhere;
+  font-size: clamp(1.15rem, 4vw, 1.65rem);
+}
+
+.creator-rewards-balance strong span {
+  color: var(--text-muted);
+  font-size: 0.75em;
+}
+
+.creator-rewards-panel {
+  margin: 0 0 1rem;
+}
+
+.creator-rewards-panel h2 {
+  margin-top: 0;
+  font-size: 1.2rem;
+}
+
+.creator-rewards-notice {
+  padding: 0.75rem;
+  border-left: 3px solid var(--accent);
+  background: var(--bg);
+}
+
+.creator-withdrawal-form {
+  display: grid;
+  gap: 0.65rem;
+  max-width: 24rem;
+}
+
+.creator-withdrawal-form input {
+  width: 100%;
+  min-height: 2.75rem;
+  padding: 0.6rem 0.75rem;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+}
+
+.creator-withdrawal-form button {
+  min-height: 2.75rem;
+}
+
+.creator-withdrawal-form button:disabled {
+  cursor: wait;
+  opacity: 0.7;
+}
+
+.creator-rewards-history {
+  display: grid;
+  gap: 0.65rem;
+}
+
+.creator-rewards-history-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.8rem 0;
+  border-top: 1px solid var(--border);
+}
+
+.creator-rewards-history-item > div {
+  display: grid;
+  gap: 0.2rem;
+  min-width: 0;
+}
+
+.creator-rewards-history-item > div span,
+.creator-rewards-signature,
+.creator-rewards-failure {
+  overflow-wrap: anywhere;
+  color: var(--text-muted);
+  font-size: 0.85rem;
+}
+
+.creator-rewards-status {
+  width: fit-content;
+  padding: 0.25rem 0.55rem;
+  border-radius: 999px;
+  background: var(--bg);
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.status-paid {
+  color: #059669;
+}
+
+.status-failed {
+  color: #dc2626;
+}
+
+.creator-rewards-signature,
+.creator-rewards-failure {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+
+.creator-rewards-empty {
+  margin-bottom: 0;
+}
+
+@media (min-width: 40rem) {
+  .creator-rewards-balances {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
 .nav-logout {
   width: auto;
   margin: 0;

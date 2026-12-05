@@ -42,6 +42,7 @@ export default async function NotificationsPage() {
         actorVerificationClaimStatus:
           actorProfile?.verificationClaimStatus ?? 'UNKNOWN',
         actorMembershipTier: actorProfile?.membershipTier ?? null,
+        actorMembershipExpiresAt: actorProfile?.membershipExpiresAt ?? null,
         actorMembershipClaimStatus:
           actorProfile?.membershipClaimStatus ?? 'UNKNOWN',
         type: String(notification.type),

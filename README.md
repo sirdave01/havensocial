@@ -12,6 +12,14 @@ using `.env.example`, then start the development server with `npm run dev`.
 - `npm run typecheck`
 - `npm run build`
 
+## Creator rewards
+
+Apply `src/migrations/20261205_creator_rewards.sql` to the HavenSocial Neon
+database before deploying the rewards feature. Set `CREATOR_REWARDS_ALLOCATION_HBT`
+to the maximum HBT allocation funded for creator rewards; reward accrual stays
+disabled when the variable is unset. Creator withdrawals are fail-closed until
+BHID provides HavenSocial with an authoritative verified Solana wallet source.
+
 $bytes = New-Object byte[] 32
 $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
 

@@ -4,7 +4,6 @@ import { useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 
 const MINIMUM_DWELL_TIME_MS = 2_000;
-const VIEW_RULE_VERSION = 'visibility-50pct-2s-v1';
 
 type ViewTrackerProps = {
   tweetId: string;
@@ -41,19 +40,26 @@ export default function ViewTracker({
     let timer: ReturnType<typeof setTimeout> | undefined;
     let visibleEnough = false;
     let requestInProgress = false;
+    let challengeInProgress = false;
     let disposed = false;
-    let visibleSince = 0;
+    let challengeToken: string | null = null;
+    let challengeGeneration = 0;
 
     const clearDwellTimer = () => {
       if (timer) {
         clearTimeout(timer);
         timer = undefined;
       }
-      visibleSince = 0;
+      challengeToken = null;
+      challengeInProgress = false;
+      challengeGeneration += 1;
+      if (target.dataset.viewRequestSent === 'pending') {
+        delete target.dataset.viewRequestSent;
+      }
     };
 
-    const submitQualifiedView = async (dwellTimeMs: number) => {
-      if (requestInProgress || disposed) return;
+    const submitQualifiedView = async () => {
+      if (requestInProgress || disposed || !challengeToken) return;
 
       requestInProgress = true;
       target.dataset.viewRequestSent = 'pending';
@@ -68,10 +74,7 @@ export default function ViewTracker({
             headers: {
               'Content-Type': 'application/json',
             },
-            body: JSON.stringify({
-              dwellTimeMs,
-              ruleVersion: VIEW_RULE_VERSION,
-            }),
+            body: JSON.stringify({ challengeToken }),
           },
         );
 
@@ -82,12 +85,21 @@ export default function ViewTracker({
         }
 
         const result = (await response.json().catch(() => null)) as
-          | { qualified?: boolean; alreadyCounted?: boolean }
+          | {
+              qualified?: boolean;
+              alreadyCounted?: boolean;
+              reason?: string;
+              recorded?: boolean;
+            }
           | null;
 
-        if (result?.qualified || result?.alreadyCounted) {
+        if (
+          result?.qualified ||
+          result?.alreadyCounted ||
+          result?.reason === 'own_post'
+        ) {
           target.dataset.viewRequestSent = 'true';
-          if (result?.qualified && !result?.alreadyCounted) {
+          if (result?.qualified && !result.alreadyCounted && result.recorded) {
             router.refresh();
           }
         } else {
@@ -98,6 +110,7 @@ export default function ViewTracker({
         console.warn('Could not record qualified post view:', error);
       } finally {
         requestInProgress = false;
+        challengeToken = null;
       }
     };
 
@@ -105,6 +118,8 @@ export default function ViewTracker({
       if (
         timer ||
         requestInProgress ||
+        challengeInProgress ||
+        challengeToken ||
         target.dataset.viewRequestSent === 'true' ||
         target.dataset.viewRequestSent === 'pending' ||
         !visibleEnough ||
@@ -113,26 +128,80 @@ export default function ViewTracker({
         return;
       }
 
-      visibleSince = performance.now();
-      timer = setTimeout(() => {
-        timer = undefined;
+      challengeInProgress = true;
+      target.dataset.viewRequestSent = 'pending';
+      const requestGeneration = ++challengeGeneration;
 
-        if (
-          disposed ||
-          !visibleEnough ||
-          document.visibilityState !== 'visible'
-        ) {
-          clearDwellTimer();
-          return;
+      void (async () => {
+        try {
+          const response = await fetch(
+            `/tweets/${encodeURIComponent(tweetId)}/view/start`,
+            {
+              method: 'POST',
+              credentials: 'same-origin',
+              cache: 'no-store',
+            },
+          );
+          const result = (await response.json().catch(() => null)) as
+            | {
+                challengeToken?: string;
+                alreadyCounted?: boolean;
+                reason?: string;
+              }
+            | null;
+
+          if (
+            disposed ||
+            requestGeneration !== challengeGeneration ||
+            !visibleEnough ||
+            document.visibilityState !== 'visible'
+          ) {
+            return;
+          }
+
+          if (!response.ok) {
+            throw new Error(`View challenge request failed: ${response.status}`);
+          }
+
+          if (
+            result?.alreadyCounted ||
+            result?.reason === 'own_post'
+          ) {
+            target.dataset.viewRequestSent = 'true';
+            return;
+          }
+
+          if (
+            typeof result?.challengeToken !== 'string' ||
+            !/^[a-f0-9]{64}$/.test(result.challengeToken)
+          ) {
+            throw new Error('View challenge response was invalid.');
+          }
+
+          challengeToken = result.challengeToken;
+          timer = setTimeout(() => {
+            timer = undefined;
+            if (
+              disposed ||
+              !visibleEnough ||
+              document.visibilityState !== 'visible'
+            ) {
+              clearDwellTimer();
+              return;
+            }
+            void submitQualifiedView();
+          }, MINIMUM_DWELL_TIME_MS);
+        } catch (error) {
+          if (requestGeneration === challengeGeneration) {
+            delete target.dataset.viewRequestSent;
+            console.warn('Could not start qualified post view:', error);
+          }
+        } finally {
+          if (requestGeneration === challengeGeneration) {
+            challengeInProgress = false;
+          }
         }
-
-        const elapsed = Math.max(
-          MINIMUM_DWELL_TIME_MS,
-          Math.round(performance.now() - visibleSince),
-        );
-
-        void submitQualifiedView(elapsed);
-      }, MINIMUM_DWELL_TIME_MS);
+      })();
     };
 
     // For taller posts, require at least half a viewport of the post to

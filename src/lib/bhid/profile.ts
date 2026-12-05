@@ -13,6 +13,7 @@ export type BhidProfile = {
   picture?: string;
   bio?: string;
   membershipTier: BhidMembershipTier | null;
+  membershipExpiresAt: string | null;
   membershipClaimStatus: BhidMembershipClaimStatus;
   verificationLevel: number | null;
   verificationTier: string | null;
@@ -75,6 +76,7 @@ type CachedBhidProfileRow = {
   picture: string | null;
   bio: string | null;
   membership_tier: BhidMembershipTier | null;
+  membership_expires_at: Date | null;
   membership_claim_status: BhidMembershipClaimStatus;
   verification_level: number | null;
   verification_tier: string | null;
@@ -131,6 +133,7 @@ function profileFromUserInfo(
     ),
     bio: stringClaim(userInfo, 'bio'),
     membershipTier: null,
+    membershipExpiresAt: null,
     membershipClaimStatus: 'UNKNOWN',
     verificationLevel: null,
     verificationTier: null,
@@ -308,6 +311,9 @@ function profileFromCache(
     picture: safePictureUrl(row.picture),
     bio: row.bio ?? undefined,
     membershipTier: row.membership_tier,
+    membershipExpiresAt: row.membership_expires_at
+      ? new Date(row.membership_expires_at).toISOString()
+      : null,
     membershipClaimStatus: row.membership_claim_status,
     verificationLevel: row.verification_level,
     verificationTier: row.verification_tier,
@@ -581,6 +587,7 @@ async function getCachedBhidProfiles(
        p.picture,
        p.bio,
        p.membership_tier,
+       p.membership_expires_at,
        p.membership_claim_status,
        p.verification_level,
        p.verification_tier,

@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { Flag } from 'lucide-react';
+import { Coins, Flag } from 'lucide-react';
 
 import { getCurrentBhidProfile } from '@/lib/bhid/profile';
 import { getLinkedUser } from '@/lib/linked-user';
@@ -91,6 +91,15 @@ export default async function SiteHeader() {
               </Link>
             );
           })}
+
+          <Link
+            href="/creator-rewards"
+            className="nav-item"
+            aria-label="Creator rewards"
+            title="Creator rewards"
+          >
+            <Coins aria-hidden="true" />
+          </Link>
 
           {user.role_name === 'founder' && (
             <Link href="/users" className="nav-item" aria-label="Users">

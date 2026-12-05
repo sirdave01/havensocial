@@ -1,169 +1,340 @@
-
+import { createHash } from 'node:crypto';
 import { NextResponse } from 'next/server';
+import { CREATOR_REWARD_RATES } from '@/lib/creator-rewards';
 import { getLinkedUser } from '@/lib/linked-user';
-import { db } from '../../../../models/db.js';
+import { pool } from '../../../../models/db.js';
 
 type RouteContext = {
   params: Promise<{ tweetId: string }>;
 };
 
+const VIEW_RULE_VERSION = 'server-timed-visibility-v2';
+const MAX_POSTGRES_BIGINT = '9223372036854775807';
 const MINIMUM_DWELL_TIME_MS = 2_000;
 const MAXIMUM_DWELL_TIME_MS = 10 * 60 * 1_000;
-const VIEW_RULE_VERSION = 'visibility-50pct-2s-v1';
+const MAX_VIEW_STARTS_PER_HOUR = 120;
+const CHALLENGE_TOKEN_PATTERN = /^[a-f0-9]{64}$/;
 
-// PostgreSQL BIGINT maximum.
-// String comparison avoids requiring the ES2020 BigInt target.
-const MAX_POSTGRES_BIGINT = '9223372036854775807';
+function isValidTweetId(tweetId: string) {
+  return (
+    /^[1-9]\d*$/.test(tweetId) &&
+    tweetId.length <= 19 &&
+    (tweetId.length !== 19 || tweetId <= MAX_POSTGRES_BIGINT)
+  );
+}
+
+function jsonError(message: string, status: number) {
+  return NextResponse.json({ message }, { status });
+}
 
 export async function POST(
   request: Request,
   { params }: RouteContext,
 ) {
   const user = await getLinkedUser();
-
-  if (!user) {
-    return NextResponse.json(
-      { message: 'Please sign in to record a post view.' },
-      { status: 401 },
-    );
-  }
+  if (!user) return jsonError('Please sign in to record a post view.', 401);
 
   const { tweetId } = await params;
-
-  // Validate a positive PostgreSQL BIGINT without using BigInt.
-  if (
-    !/^[1-9]\d*$/.test(tweetId) ||
-    tweetId.length > 19 ||
-    (
-      tweetId.length === 19 &&
-      tweetId > MAX_POSTGRES_BIGINT
-    )
-  ) {
-    return NextResponse.json(
-      { message: 'Invalid post ID.' },
-      { status: 400 },
-    );
-  }
+  if (!isValidTweetId(tweetId)) return jsonError('Invalid post ID.', 400);
 
   let body: unknown;
-
   try {
     body = await request.json();
   } catch {
-    return NextResponse.json(
-      { message: 'Invalid view request.' },
-      { status: 400 },
-    );
+    return jsonError('Invalid view request.', 400);
   }
 
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return jsonError('Invalid view request.', 400);
+  }
+
+  const challengeToken = (body as { challengeToken?: unknown }).challengeToken;
   if (
-    !body ||
-    typeof body !== 'object' ||
-    Array.isArray(body)
+    typeof challengeToken !== 'string' ||
+    !CHALLENGE_TOKEN_PATTERN.test(challengeToken)
   ) {
-    return NextResponse.json(
-      { message: 'Invalid view request.' },
-      { status: 400 },
-    );
+    return jsonError('Invalid view challenge.', 400);
   }
 
-  const dwellTimeMs = (
-    body as { dwellTimeMs?: unknown }
-  ).dwellTimeMs;
+  const connection = await pool.connect();
+  try {
+    await connection.query('BEGIN');
 
-  if (
-    typeof dwellTimeMs !== 'number' ||
-    !Number.isSafeInteger(dwellTimeMs) ||
-    dwellTimeMs < MINIMUM_DWELL_TIME_MS ||
-    dwellTimeMs > MAXIMUM_DWELL_TIME_MS
-  ) {
-    return NextResponse.json(
-      { message: 'The post has not been viewed long enough.' },
-      { status: 400 },
+    const challenge = await connection.query<{
+      challenge_id: string;
+      started_at: Date;
+      expires_at: Date;
+      not_expired: boolean;
+      consumed_at: Date | null;
+      dwell_time_ms: number | null;
+    }>(
+      `SELECT challenge_id, started_at, expires_at, consumed_at,
+              expires_at > CURRENT_TIMESTAMP AS not_expired,
+              FLOOR(EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - started_at)) * 1000)::integer
+                AS dwell_time_ms
+       FROM tweet_view_challenges
+       WHERE tweet_id = $1
+         AND viewer_id = $2
+         AND challenge_token_hash = $3
+       FOR UPDATE`,
+      [
+        tweetId,
+        user.users_id,
+        createHash('sha256').update(challengeToken).digest('hex'),
+      ],
     );
-  }
 
-  // Confirm that the post exists and is not deleted.
-  const original = await db.query<{
-    user_id: string | number;
-  }>(
-    `SELECT user_id
-     FROM tweets
-     WHERE tweet_id = $1
-       AND is_deleted = FALSE
-       AND deleted_at IS NULL`,
-    [tweetId],
-  );
+    const ticket = challenge.rows[0];
+    if (!ticket) {
+      await connection.query('ROLLBACK');
+      return jsonError('View challenge not found or expired.', 400);
+    }
 
-  if (!original.rows[0]) {
-    return NextResponse.json(
-      { message: 'Post not found.' },
-      { status: 404 },
+    if (ticket.consumed_at) {
+      await connection.query('COMMIT');
+      return NextResponse.json({
+        ok: true,
+        qualified: true,
+        recorded: false,
+        alreadyCounted: true,
+      });
+    }
+
+    const dwellTimeMs = ticket.dwell_time_ms ?? 0;
+    if (dwellTimeMs < MINIMUM_DWELL_TIME_MS) {
+      await connection.query('ROLLBACK');
+      return jsonError('The post has not been viewed long enough.', 400);
+    }
+    if (!ticket.not_expired || dwellTimeMs > MAXIMUM_DWELL_TIME_MS) {
+      await connection.query('ROLLBACK');
+      return jsonError('View challenge expired.', 400);
+    }
+
+    const postResult = await connection.query<{
+      user_id: string | number;
+      visibility: string;
+    }>(
+      `SELECT user_id, visibility
+       FROM tweets
+       WHERE tweet_id = $1
+         AND is_deleted = FALSE
+         AND deleted_at IS NULL
+       FOR SHARE`,
+      [tweetId],
     );
-  }
+    const post = postResult.rows[0];
+    if (!post) {
+      await connection.query('ROLLBACK');
+      return jsonError('Post not found.', 404);
+    }
 
-  // Do not count the author's own views.
-  if (
-    String(original.rows[0].user_id) ===
-    String(user.users_id)
-  ) {
+    await connection.query(
+      `UPDATE tweet_view_challenges
+       SET consumed_at = CURRENT_TIMESTAMP
+       WHERE challenge_id = $1`,
+      [ticket.challenge_id],
+    );
+
+    if (String(post.user_id) === String(user.users_id)) {
+      await connection.query('COMMIT');
+      return NextResponse.json({
+        ok: true,
+        qualified: false,
+        recorded: false,
+        reason: 'own_post',
+      });
+    }
+
+    const viewResult = await connection.query<{
+      view_id: string;
+      created_at: Date;
+    }>(
+      `INSERT INTO tweet_views (
+         tweet_id,
+         user_id,
+         dwell_time_ms,
+         qualification_status,
+         qualification_reason,
+         qualified_at,
+         qualification_rule_version
+       )
+       VALUES ($1, $2, $3, 'QUALIFIED', NULL, CURRENT_TIMESTAMP, $4)
+       ON CONFLICT (tweet_id, user_id)
+       WHERE user_id IS NOT NULL
+       DO UPDATE SET
+         dwell_time_ms = GREATEST(
+           COALESCE(tweet_views.dwell_time_ms, 0),
+           EXCLUDED.dwell_time_ms
+         ),
+         qualification_status = 'QUALIFIED',
+         qualification_reason = NULL,
+         qualified_at = COALESCE(
+           tweet_views.qualified_at,
+           CURRENT_TIMESTAMP
+         ),
+         qualification_rule_version = EXCLUDED.qualification_rule_version
+       WHERE tweet_views.qualification_status <> 'QUALIFIED'
+       RETURNING view_id, created_at`,
+      [tweetId, user.users_id, dwellTimeMs, VIEW_RULE_VERSION],
+    );
+
+    const view = viewResult.rows[0];
+    if (!view) {
+      await connection.query('COMMIT');
+      return NextResponse.json({
+        ok: true,
+        qualified: true,
+        recorded: false,
+        alreadyCounted: true,
+      });
+    }
+
+    let rewarded = false;
+    let rewardTier: string | null = null;
+    let rewardAmount = '0';
+
+    const creatorResult = await connection.query<{
+      creator_id: string;
+      membership_tier: keyof typeof CREATOR_REWARD_RATES;
+    }>(
+      `SELECT creator.users_id::text AS creator_id, profile.membership_tier
+       FROM users creator
+       JOIN bhid_profile_cache profile
+         ON profile.bhid_sub = creator.bhid_sub
+       WHERE creator.users_id = $1
+         AND creator.app_status = 'ACTIVE'
+         AND profile.membership_claim_status = 'VALID'
+         AND profile.membership_tier IN ('BASIC', 'PREMIUM', 'GOLD', 'PLATINUM', 'DIAMOND')
+         AND (
+           profile.membership_tier = 'BASIC'
+           OR profile.membership_expires_at > CURRENT_TIMESTAMP
+         )`,
+      [post.user_id],
+    );
+
+    const creator = creatorResult.rows[0];
+    const configuredAllocation = process.env.CREATOR_REWARDS_ALLOCATION_HBT;
+    if (configuredAllocation && !/^(?:0|[1-9]\d{0,28})(?:\.\d{1,9})?$/.test(configuredAllocation)) {
+      console.error('CREATOR_REWARDS_ALLOCATION_HBT must be a non-negative decimal with at most 9 decimal places.');
+    } else if (creator && post.visibility === 'PUBLIC') {
+      const rate = CREATOR_REWARD_RATES[creator.membership_tier];
+      await connection.query(
+        `UPDATE creator_reward_budget
+         SET allocated_hbt = GREATEST(allocated_hbt, $1::numeric),
+             updated_at = CURRENT_TIMESTAMP
+         WHERE budget_id = 1`,
+        [configuredAllocation || '0'],
+      );
+
+      const budgetResult = await connection.query<{
+        allocated_hbt: string;
+        earned_hbt: string;
+        rewards_enabled_at: Date;
+      }>(
+        `SELECT allocated_hbt::text, earned_hbt::text, rewards_enabled_at
+         FROM creator_reward_budget
+         WHERE budget_id = 1
+         FOR UPDATE`,
+      );
+      const budget = budgetResult.rows[0];
+
+      if (
+        budget &&
+        configuredAllocation &&
+        view.created_at >= budget.rewards_enabled_at
+      ) {
+        await connection.query(
+          `INSERT INTO creator_reward_accounts (creator_id)
+           VALUES ($1)
+           ON CONFLICT (creator_id) DO NOTHING`,
+          [creator.creator_id],
+        );
+        await connection.query(
+          `SELECT creator_id
+           FROM creator_reward_accounts
+           WHERE creator_id = $1
+           FOR UPDATE`,
+          [creator.creator_id],
+        );
+
+        const insertedReward = await connection.query<{ reward_id: string }>(
+          `INSERT INTO creator_reward_ledger (
+             creator_id,
+             tweet_id,
+             viewer_id,
+             view_id,
+             creator_membership_tier,
+             reward_rate_hbt,
+             reward_amount_hbt
+           )
+           SELECT $1, $2, $3, $4, $5, $6::numeric, $6::numeric
+           WHERE $7::numeric + $6::numeric <= $8::numeric
+           ON CONFLICT (tweet_id, viewer_id) DO NOTHING
+           RETURNING reward_id`,
+          [
+            creator.creator_id,
+            tweetId,
+            user.users_id,
+            view.view_id,
+            creator.membership_tier,
+            rate,
+            budget.earned_hbt,
+            budget.allocated_hbt,
+          ],
+        );
+
+        const reward = insertedReward.rows[0];
+        if (reward) {
+          await connection.query(
+            `UPDATE creator_reward_budget
+             SET earned_hbt = earned_hbt + $1::numeric,
+                 updated_at = CURRENT_TIMESTAMP
+             WHERE budget_id = 1`,
+            [rate],
+          );
+          await connection.query(
+            `UPDATE creator_reward_accounts
+             SET earned_hbt = earned_hbt + $1::numeric,
+                 available_hbt = available_hbt + $1::numeric,
+                 updated_at = CURRENT_TIMESTAMP
+             WHERE creator_id = $2`,
+            [rate, creator.creator_id],
+          );
+          await connection.query(
+            `INSERT INTO creator_reward_transactions (
+               creator_id, transaction_type, amount_hbt, reward_id
+             )
+             VALUES ($1, 'EARNED', $2::numeric, $3)`,
+            [creator.creator_id, rate, reward.reward_id],
+          );
+          await connection.query(
+            `UPDATE tweet_views
+             SET creator_tier_snapshot = $1,
+                 creator_tier_snapshot_at = CURRENT_TIMESTAMP
+             WHERE view_id = $2`,
+            [creator.membership_tier, view.view_id],
+          );
+          rewarded = true;
+          rewardTier = creator.membership_tier;
+          rewardAmount = rate;
+        }
+      }
+    }
+
+    await connection.query('COMMIT');
     return NextResponse.json({
       ok: true,
-      qualified: false,
-      recorded: false,
-      reason: 'own_post',
+      qualified: true,
+      recorded: true,
+      rewarded,
+      rewardTier,
+      rewardAmount,
     });
+  } catch (error) {
+    await connection.query('ROLLBACK');
+    console.error('Could not record qualified post view:', error);
+    return jsonError('Could not record this post view.', 500);
+  } finally {
+    connection.release();
   }
-
-  // Insert a qualified view, or promote an existing PENDING view.
-  const result = await db.query(
-    `INSERT INTO tweet_views (
-       tweet_id,
-       user_id,
-       dwell_time_ms,
-       qualification_status,
-       qualification_reason,
-       qualified_at,
-       qualification_rule_version
-     )
-     VALUES (
-       $1,
-       $2,
-       $3,
-       'QUALIFIED',
-       NULL,
-       CURRENT_TIMESTAMP,
-       $4
-     )
-     ON CONFLICT (tweet_id, user_id)
-     WHERE user_id IS NOT NULL
-     DO UPDATE SET
-       dwell_time_ms = GREATEST(
-         COALESCE(tweet_views.dwell_time_ms, 0),
-         EXCLUDED.dwell_time_ms
-       ),
-       qualification_status = 'QUALIFIED',
-       qualification_reason = NULL,
-       qualified_at = COALESCE(
-         tweet_views.qualified_at,
-         CURRENT_TIMESTAMP
-       ),
-       qualification_rule_version =
-         EXCLUDED.qualification_rule_version
-     WHERE tweet_views.qualification_status <> 'QUALIFIED'
-     RETURNING view_id`,
-    [
-      tweetId,
-      user.users_id,
-      dwellTimeMs,
-      VIEW_RULE_VERSION,
-    ],
-  );
-
-  return NextResponse.json({
-    ok: true,
-    qualified: true,
-    recorded: Boolean(result.rows[0]),
-    alreadyCounted: !result.rows[0],
-  });
 }

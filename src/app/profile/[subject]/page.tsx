@@ -7,6 +7,7 @@ import { getUserTweets } from '../../../models/tweets.js';
 import FollowButton from '../../components/FollowButton';
 import IdentityAvatar from '../../components/IdentityAvatar';
 import MessageProfileButton from '../../components/MessageProfileButton';
+import MembershipBadge from '../../components/MembershipBadge';
 import PostCard, { type Post } from '../../components/PostCard';
 import VerificationBadge from '../../components/VerificationBadge';
 
@@ -74,6 +75,12 @@ export default async function ProfilePage({
             <div className="profile-name-row">
               <h1>{bhidProfile?.name || 'HavenSocial user'}</h1>
               {bhidProfile && (
+                <>
+                  <MembershipBadge
+                    tier={bhidProfile.membershipTier}
+                    claimStatus={bhidProfile.membershipClaimStatus}
+                    expiresAt={bhidProfile.membershipExpiresAt}
+                  />
                 <VerificationBadge
                   level={bhidProfile.verificationLevel}
                   tier={bhidProfile.verificationTier}
@@ -81,6 +88,7 @@ export default async function ProfilePage({
                   membershipTier={bhidProfile.membershipTier}
                   membershipClaimStatus={bhidProfile.membershipClaimStatus}
                 />
+                </>
               )}
             </div>
             <p>

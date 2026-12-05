@@ -4,6 +4,7 @@ import { getBhidProfiles } from '@/lib/bhid/profile';
 import { requireLinkedUser } from '@/lib/linked-user';
 import { db } from '../../models/db.js';
 import IdentityAvatar from '../components/IdentityAvatar';
+import MembershipBadge from '../components/MembershipBadge';
 import VerificationBadge from '../components/VerificationBadge';
 
 const MIN_SEARCH_LENGTH = 2;
@@ -107,6 +108,12 @@ export default async function SearchPage({
                   <span className="identity-name-row">
                     <strong>{profile?.name || 'HavenSocial user'}</strong>
                     {profile && (
+                      <>
+                        <MembershipBadge
+                          tier={profile.membershipTier}
+                          claimStatus={profile.membershipClaimStatus}
+                          expiresAt={profile.membershipExpiresAt}
+                        />
                       <VerificationBadge
                         level={profile.verificationLevel}
                         tier={profile.verificationTier}
@@ -114,6 +121,7 @@ export default async function SearchPage({
                         membershipTier={profile.membershipTier}
                         membershipClaimStatus={profile.membershipClaimStatus}
                       />
+                      </>
                     )}
                   </span>
                   <span>

@@ -17,6 +17,7 @@ import PostControls from './PostControls';
 import PostEditor from './PostEditor';
 import SharePostButton from './SharePostButton';
 import ConfirmDeletePost from './ConfirmDeletePost';
+import MembershipBadge from './MembershipBadge';
 import ViewTracker from './ViewTracker';
 import PostContent from './PostContent';
 import ReportPostButton from './ReportPostButton';
@@ -196,6 +197,12 @@ export default function PostCard({
               <span className="identity-name-row">
                 {resharedBy?.name || 'HavenSocial user'}
                 {resharedBy && (
+                  <>
+                    <MembershipBadge
+                      tier={resharedBy.membershipTier}
+                      claimStatus={resharedBy.membershipClaimStatus}
+                      expiresAt={resharedBy.membershipExpiresAt}
+                    />
                   <VerificationBadge
                     level={resharedBy.verificationLevel}
                     tier={resharedBy.verificationTier}
@@ -203,6 +210,7 @@ export default function PostCard({
                     membershipTier={resharedBy.membershipTier}
                     membershipClaimStatus={resharedBy.membershipClaimStatus}
                   />
+                  </>
                 )}
               </span>
 
@@ -236,6 +244,12 @@ export default function PostCard({
             <Link href={replyToProfileHref}>
               @{replyToUsername || 'original author'}
               {replyToAuthor && (
+                <>
+                  <MembershipBadge
+                    tier={replyToAuthor.membershipTier}
+                    claimStatus={replyToAuthor.membershipClaimStatus}
+                    expiresAt={replyToAuthor.membershipExpiresAt}
+                  />
                 <VerificationBadge
                   level={replyToAuthor.verificationLevel}
                   tier={replyToAuthor.verificationTier}
@@ -243,6 +257,7 @@ export default function PostCard({
                   membershipTier={replyToAuthor.membershipTier}
                   membershipClaimStatus={replyToAuthor.membershipClaimStatus}
                 />
+                </>
               )}
             </Link>
           ) : (
@@ -273,6 +288,12 @@ export default function PostCard({
             <span className="identity-name-row">
               <strong>{author?.name || 'HavenSocial user'}</strong>
               {author && (
+                <>
+                  <MembershipBadge
+                    tier={author.membershipTier}
+                    claimStatus={author.membershipClaimStatus}
+                    expiresAt={author.membershipExpiresAt}
+                  />
                 <VerificationBadge
                   level={author.verificationLevel}
                   tier={author.verificationTier}
@@ -280,6 +301,7 @@ export default function PostCard({
                   membershipTier={author.membershipTier}
                   membershipClaimStatus={author.membershipClaimStatus}
                 />
+                </>
               )}
             </span>
 

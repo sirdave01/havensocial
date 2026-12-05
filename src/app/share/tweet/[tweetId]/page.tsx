@@ -12,6 +12,7 @@ import { getBhidProfiles } from '@/lib/bhid/profile';
 import { getTweetWithReplies } from '../../../../models/tweets.js';
 
 import MediaPreview from '@/app/components/MediaPreview';
+import MembershipBadge from '@/app/components/MembershipBadge';
 import VerificationBadge from '@/app/components/VerificationBadge';
 
 // ==================== CONFIGURATION ====================
@@ -405,6 +406,12 @@ export default async function SharedTweetPage({
               <div className="post-author">
                 <strong>{authorName}</strong>
                 {author && (
+                  <>
+                    <MembershipBadge
+                      tier={author.membershipTier}
+                      claimStatus={author.membershipClaimStatus}
+                      expiresAt={author.membershipExpiresAt}
+                    />
                   <VerificationBadge
                     level={author.verificationLevel}
                     tier={author.verificationTier}
@@ -412,6 +419,7 @@ export default async function SharedTweetPage({
                     membershipTier={author.membershipTier}
                     membershipClaimStatus={author.membershipClaimStatus}
                   />
+                  </>
                 )}
 
                 {username && (
