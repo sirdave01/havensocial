@@ -17,6 +17,7 @@ import {
   BhidUserInfoError,
   type BhidMembershipClaims,
   type BhidProfile,
+  type BhidSolanaWalletClaims,
   type BhidUserInfoDiagnostic,
   type BhidVerificationClaims,
 } from '@/lib/bhid/profile';
@@ -24,7 +25,10 @@ import {
 import {
   createAppSession,
   getHavenSession,
+  updateCurrentAppSessionBhidTokens,
 } from '@/lib/session';
+import { clearCurrentBhidWalletAuthorization } from '@/lib/bhid/session-tokens';
+import { parseBhidGrantedScopes } from '@/lib/bhid/oauth';
 
 export const runtime = 'nodejs';
 
@@ -39,14 +43,20 @@ function logBhidSyncDiagnostic(
     effectiveGrantedScopes: string[];
     membershipScopeGranted: boolean;
     verificationScopeGranted: boolean;
+    solanaWalletScopeGranted: boolean;
     userInfoSucceeded: boolean;
     subjectMatched: boolean;
     membershipTierPresent: boolean;
     membershipExpiryPresent: boolean;
     verificationLevelPresent: boolean;
     verificationTierPresent: boolean;
+    solanaWalletAddressPresent: boolean;
+    solanaWalletVerifiedPresent: boolean;
+    solanaWalletVerifiedAtPresent: boolean;
+    solanaWalletNetworkPresent: boolean;
     membershipCacheStatus: string;
     verificationCacheStatus: string;
+    solanaWalletCacheStatus: string;
     cacheUpsertSucceeded?: boolean;
   },
 ) {
@@ -83,6 +93,26 @@ export async function GET(request: NextRequest) {
     });
 
     await session.save();
+
+    if (
+      errorCode === 'invalid_scope' &&
+      transaction.expectedSubject &&
+      session.appSessionToken
+    ) {
+      const currentUser = await findBhidUser(transaction.expectedSubject);
+      if (currentUser) {
+        await clearCurrentBhidWalletAuthorization(
+          currentUser.users_id,
+          transaction.expectedSubject,
+        );
+        return NextResponse.redirect(
+          new URL(
+            '/creator-rewards?error=bhid_scope_unavailable',
+            getHavenSocialOrigin(),
+          ),
+        );
+      }
+    }
 
     const loginError =
       errorCode === 'invalid_scope'
@@ -131,6 +161,19 @@ export async function GET(request: NextRequest) {
       );
     }
 
+    if (
+      transaction.expectedSubject &&
+      idTokenClaims.sub !== transaction.expectedSubject
+    ) {
+      await session.save();
+      return NextResponse.redirect(
+        new URL(
+          '/creator-rewards?error=bhid_account_mismatch',
+          getHavenSocialOrigin(),
+        ),
+      );
+    }
+
     // Do not provision accounts until trusted UserInfo has been verified.
     const linkedUser = await findBhidUser(idTokenClaims.sub);
 
@@ -145,18 +188,18 @@ export async function GET(request: NextRequest) {
     // Retrieve the profile authorized by the signing-in user.
     callbackStage = 'userinfo';
 
-    const effectiveGrantedScopes =
-      typeof tokens.scope === 'string'
-        ? tokens.scope.split(/\s+/).filter(Boolean)
-        : [];
+    const effectiveGrantedScopes = parseBhidGrantedScopes(tokens.scope);
     const membershipScopeGranted =
       effectiveGrantedScopes.includes('membership');
     const verificationScopeGranted =
       effectiveGrantedScopes.includes('verification');
+    const solanaWalletScopeGranted =
+      effectiveGrantedScopes.includes('solana_wallet');
 
     let profile: BhidProfile;
     let membership: BhidMembershipClaims | undefined;
     let verification: BhidVerificationClaims | undefined;
+    let wallet: BhidSolanaWalletClaims | undefined;
     let profileDiagnostic: BhidUserInfoDiagnostic | undefined;
     let userInfoSucceeded = false;
 
@@ -171,6 +214,7 @@ export async function GET(request: NextRequest) {
       profile = profileResult.profile;
       membership = profileResult.membership;
       verification = profileResult.verification;
+      wallet = profileResult.wallet;
       profileDiagnostic = profileResult.diagnostic;
       userInfoSucceeded = true;
     } catch (error) {
@@ -181,14 +225,20 @@ export async function GET(request: NextRequest) {
               effectiveGrantedScopes,
               membershipScopeGranted,
               verificationScopeGranted,
+              solanaWalletScopeGranted,
               userInfoSucceeded: false,
               subjectMatched: false,
               membershipTierPresent: false,
               membershipExpiryPresent: false,
               verificationLevelPresent: false,
               verificationTierPresent: false,
+              solanaWalletAddressPresent: false,
+              solanaWalletVerifiedPresent: false,
+              solanaWalletVerifiedAtPresent: false,
+              solanaWalletNetworkPresent: false,
               membershipCacheStatus: 'UNKNOWN',
               verificationCacheStatus: 'UNKNOWN',
+              solanaWalletCacheStatus: 'UNKNOWN',
             };
       logBhidSyncDiagnostic(diagnostic);
 
@@ -226,16 +276,23 @@ export async function GET(request: NextRequest) {
       );
     }
 
+    if (!solanaWalletScopeGranted) {
+      await clearCurrentBhidWalletAuthorization(
+        user.users_id,
+        idTokenClaims.sub,
+      );
+    }
+
     // Persist the user's BHID profile independently of their session.
     if (userInfoSucceeded) {
       callbackStage = 'profile_cache';
 
-      if (!profileDiagnostic || !membership || !verification) {
+      if (!profileDiagnostic || !membership || !verification || !wallet) {
         throw new Error('BHID UserInfo synchronization data is incomplete');
       }
 
       try {
-        await saveBhidProfileSnapshot(profile, membership, verification);
+        await saveBhidProfileSnapshot(profile, membership, verification, wallet);
         logBhidSyncDiagnostic({
           ...profileDiagnostic,
           cacheUpsertSucceeded: true,
@@ -260,11 +317,27 @@ export async function GET(request: NextRequest) {
     // Create the HavenSocial application session.
     callbackStage = 'app_session_creation';
 
-    session.appSessionToken = await createAppSession(
-      user.users_id,
-      tokens.access_token,
-      accessTokenExpiresAt,
-    );
+    if (transaction.expectedSubject) {
+      if (!session.appSessionToken) {
+        throw new Error('Wallet reauthorization session is missing');
+      }
+      await updateCurrentAppSessionBhidTokens(
+        session.appSessionToken,
+        user.users_id,
+        tokens.access_token,
+        accessTokenExpiresAt,
+        tokens.refresh_token,
+        effectiveGrantedScopes,
+      );
+    } else {
+      session.appSessionToken = await createAppSession(
+        user.users_id,
+        tokens.access_token,
+        accessTokenExpiresAt,
+        tokens.refresh_token,
+        effectiveGrantedScopes,
+      );
+    }
 
     // Persist the authenticated session.
     callbackStage = 'session_persistence';

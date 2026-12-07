@@ -65,7 +65,9 @@ const toggleSuspendUser = async (userId, suspend) => {
             UPDATE app_sessions
             SET revoked_at = COALESCE(revoked_at, CURRENT_TIMESTAMP),
                 bhid_access_token_enc = NULL,
-                bhid_access_token_expires_at = NULL
+                bhid_access_token_expires_at = NULL,
+                bhid_refresh_token_enc = NULL,
+                bhid_granted_scopes = '{}'
             FROM updated_user
             WHERE $1
               AND app_sessions.user_id = updated_user.users_id
@@ -89,7 +91,9 @@ const deleteUser = async (userId) => {
             UPDATE app_sessions
             SET revoked_at = COALESCE(revoked_at, CURRENT_TIMESTAMP),
                 bhid_access_token_enc = NULL,
-                bhid_access_token_expires_at = NULL
+                bhid_access_token_expires_at = NULL,
+                bhid_refresh_token_enc = NULL,
+                bhid_granted_scopes = '{}'
             FROM deactivated_user
             WHERE app_sessions.user_id = deactivated_user.users_id
               AND app_sessions.revoked_at IS NULL

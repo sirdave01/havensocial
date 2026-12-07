@@ -5,7 +5,7 @@ import { getLinkedUser } from '@/lib/linked-user';
 const errors: Record<string, string> = {
   oauth_state: 'Your sign-in session expired. Please try again.',
   oauth_denied: 'BHID sign-in was cancelled.',
-  invalid_scope: 'BHID could not authorize the requested sign-in permissions. Please try again later.',
+  invalid_scope: 'BHID rejected the requested solana_wallet scope. Authorize the HavenSocial OAuth application for solana_wallet in BHID, then try again.',
   oauth_provider_error: 'BHID could not complete sign-in. Please try again.',
   oauth_callback: 'BHID sign-in could not be completed. Please try again.',
   account_unavailable: 'This HavenSocial account is not currently active.',
@@ -19,9 +19,9 @@ export default async function LoginPage({
   const user = await getLinkedUser();
   if (user) redirect('/feed');
   const { error } = await searchParams;
-  const message = error === 'invalid_scope' && process.env.NODE_ENV !== 'production'
-    ? 'BHID rejected the requested OAuth scope (invalid_scope).'
-    : error ? errors[error] || 'Sign-in failed. Please try again.' : null;
+  const message = error
+    ? errors[error] || 'Sign-in failed. Please try again.'
+    : null;
 
   return (
     <main className="auth-card">

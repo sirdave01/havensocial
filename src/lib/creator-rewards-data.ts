@@ -6,6 +6,7 @@ export type CreatorRewardWithdrawal = {
   status: string;
   transaction_signature: string | null;
   requested_at: Date | string;
+  submitted_at: Date | string | null;
   confirmed_at: Date | string | null;
   failure_reason: string | null;
 };
@@ -43,6 +44,7 @@ export async function getCreatorRewardsOverview(
               status,
               transaction_signature,
               requested_at,
+              submitted_at,
               confirmed_at,
               failure_reason
        FROM creator_reward_withdrawals

@@ -86,6 +86,51 @@ ON users (bhid_sub);
 CREATE INDEX IF NOT EXISTS idx_users_app_status
 ON users (app_status);
 
+CREATE TABLE IF NOT EXISTS bhid_profile_cache (
+    bhid_sub TEXT PRIMARY KEY,
+    name TEXT,
+    preferred_username TEXT,
+    picture TEXT,
+    bio TEXT,
+    synced_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    membership_tier VARCHAR(20),
+    membership_expires_at TIMESTAMPTZ,
+    membership_claim_status VARCHAR(20) NOT NULL DEFAULT 'UNKNOWN'
+        CHECK (membership_claim_status IN ('VALID', 'EXPIRED', 'MISSING', 'INVALID', 'UNKNOWN')),
+    membership_synced_at TIMESTAMPTZ,
+    verification_level SMALLINT CHECK (verification_level IS NULL OR verification_level BETWEEN 0 AND 4),
+    verification_tier TEXT,
+    verification_claim_status VARCHAR(20) NOT NULL DEFAULT 'UNKNOWN'
+        CHECK (verification_claim_status IN ('VALID', 'MISSING', 'INVALID', 'UNKNOWN')),
+    verification_synced_at TIMESTAMPTZ,
+    solana_wallet_address TEXT,
+    solana_wallet_verified BOOLEAN NOT NULL DEFAULT FALSE,
+    solana_wallet_verified_at TIMESTAMPTZ,
+    solana_wallet_network TEXT,
+    solana_wallet_scope_granted BOOLEAN NOT NULL DEFAULT FALSE,
+    solana_wallet_synced_at TIMESTAMPTZ,
+    CHECK (
+        membership_tier IS NULL
+        OR membership_tier IN ('BASIC', 'PREMIUM', 'GOLD', 'PLATINUM', 'DIAMOND')
+    ),
+    CHECK (
+        (
+            solana_wallet_verified
+            AND solana_wallet_scope_granted
+            AND solana_wallet_address IS NOT NULL
+            AND solana_wallet_verified_at IS NOT NULL
+            AND solana_wallet_network = 'mainnet-beta'
+        )
+        OR
+        (
+            NOT solana_wallet_verified
+            AND solana_wallet_address IS NULL
+            AND solana_wallet_verified_at IS NULL
+            AND solana_wallet_network IS NULL
+        )
+    )
+);
+
 
 -- ============================================================
 -- 4. USER PREFERENCES
@@ -1115,6 +1160,10 @@ CREATE TABLE IF NOT EXISTS app_sessions (
 
     bhid_access_token_expires_at TIMESTAMPTZ,
 
+    bhid_refresh_token_enc TEXT,
+
+    bhid_granted_scopes TEXT[] NOT NULL DEFAULT '{}',
+
     created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     last_seen_at TIMESTAMPTZ
@@ -1122,7 +1171,9 @@ CREATE TABLE IF NOT EXISTS app_sessions (
 
 ALTER TABLE app_sessions
     ADD COLUMN IF NOT EXISTS bhid_access_token_enc TEXT,
-    ADD COLUMN IF NOT EXISTS bhid_access_token_expires_at TIMESTAMPTZ;
+    ADD COLUMN IF NOT EXISTS bhid_access_token_expires_at TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS bhid_refresh_token_enc TEXT,
+    ADD COLUMN IF NOT EXISTS bhid_granted_scopes TEXT[] NOT NULL DEFAULT '{}';
 
 
 CREATE INDEX IF NOT EXISTS idx_app_sessions_user

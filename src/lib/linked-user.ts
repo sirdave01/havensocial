@@ -23,7 +23,10 @@ async function loadLinkedUser() {
   if (!result.rows[0]) {
     await db.query(
       `UPDATE app_sessions
-       SET bhid_access_token_enc = NULL, bhid_access_token_expires_at = NULL
+       SET bhid_access_token_enc = NULL,
+           bhid_access_token_expires_at = NULL,
+           bhid_refresh_token_enc = NULL,
+           bhid_granted_scopes = '{}'
        WHERE session_token_hash = $1`,
       [hashAppSessionToken(session.appSessionToken)],
     );

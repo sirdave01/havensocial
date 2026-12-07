@@ -2,11 +2,23 @@
 
 import type { FormEvent } from 'react';
 import { useState } from 'react';
+import { useRouter } from 'next/navigation';
 
-export default function CreatorWithdrawalForm() {
+export default function CreatorWithdrawalForm({
+  availableHbt,
+  walletReady,
+  payoutsEnabled,
+  availableMeetsMinimum,
+}: {
+  availableHbt: string;
+  walletReady: boolean;
+  payoutsEnabled: boolean;
+  availableMeetsMinimum: boolean;
+}) {
   const [amount, setAmount] = useState('10');
   const [message, setMessage] = useState('');
   const [busy, setBusy] = useState(false);
+  const router = useRouter();
 
   async function submitWithdrawal(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -31,6 +43,9 @@ export default function CreatorWithdrawalForm() {
           ? result.message
           : 'Could not submit the withdrawal request.',
       );
+      if (response.ok || response.status === 202 || response.status === 502) {
+        router.refresh();
+      }
     } catch {
       setMessage('Could not submit the withdrawal request. Please try again.');
     } finally {
@@ -48,9 +63,17 @@ export default function CreatorWithdrawalForm() {
         autoComplete="off"
         value={amount}
         onChange={(event) => setAmount(event.target.value)}
+        max={availableHbt}
+        aria-describedby="withdrawal-available-balance"
         required
       />
-      <button type="submit" disabled={busy}>
+      <p id="withdrawal-available-balance">
+        Available to withdraw: {availableHbt} HBT. No payout address can be entered here.
+      </p>
+      <button
+        type="submit"
+        disabled={busy || !walletReady || !payoutsEnabled || !availableMeetsMinimum}
+      >
         {busy ? 'Checking…' : 'Request withdrawal'}
       </button>
       {message && <p role="status">{message}</p>}

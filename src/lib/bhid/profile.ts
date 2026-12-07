@@ -1,6 +1,7 @@
 
 import * as oidc from 'openid-client';
 import type { UserInfoResponse } from 'openid-client';
+import { PublicKey } from '@solana/web3.js';
 
 import { db } from '../../models/db.js';
 
@@ -54,18 +55,33 @@ export type BhidVerificationClaims = {
   scopeGranted: boolean;
 };
 
+export type BhidSolanaWalletClaims = {
+  address: string | null;
+  verified: boolean;
+  verifiedAt: Date | null;
+  network: 'mainnet-beta' | null;
+  scopeGranted: boolean;
+  status: 'VERIFIED' | 'MISSING' | 'INVALID' | 'NOT_GRANTED';
+};
+
 export type BhidUserInfoDiagnostic = {
   effectiveGrantedScopes: string[];
   membershipScopeGranted: boolean;
   verificationScopeGranted: boolean;
+  solanaWalletScopeGranted: boolean;
   userInfoSucceeded: boolean;
   subjectMatched: boolean;
   membershipTierPresent: boolean;
   membershipExpiryPresent: boolean;
   verificationLevelPresent: boolean;
   verificationTierPresent: boolean;
+  solanaWalletAddressPresent: boolean;
+  solanaWalletVerifiedPresent: boolean;
+  solanaWalletVerifiedAtPresent: boolean;
+  solanaWalletNetworkPresent: boolean;
   membershipCacheStatus: BhidMembershipClaimStatus | 'UNKNOWN';
   verificationCacheStatus: BhidVerificationClaimStatus | 'UNKNOWN';
+  solanaWalletCacheStatus: BhidSolanaWalletClaims['status'] | 'UNKNOWN';
   cacheUpsertSucceeded?: boolean;
 };
 
@@ -81,14 +97,23 @@ type CachedBhidProfileRow = {
   verification_level: number | null;
   verification_tier: string | null;
   verification_claim_status: BhidVerificationClaimStatus;
+  solana_wallet_address: string | null;
+  solana_wallet_verified: boolean;
+  solana_wallet_verified_at: Date | null;
+  solana_wallet_network: string | null;
+  solana_wallet_scope_granted: boolean;
+  solana_wallet_synced_at: Date | null;
 };
 
 // ==================== ERRORS ====================
 
 export class BhidUserInfoError extends Error {
-  constructor(readonly diagnostic: BhidUserInfoDiagnostic) {
+  readonly diagnostic: BhidUserInfoDiagnostic;
+
+  constructor(diagnostic: BhidUserInfoDiagnostic) {
     super('BHID UserInfo request failed');
     this.name = 'BhidUserInfoError';
+    this.diagnostic = diagnostic;
   }
 }
 
@@ -301,6 +326,66 @@ export function parseVerificationClaims(
   };
 }
 
+export function parseBhidSolanaWalletClaims(
+  claims: Record<string, unknown>,
+  scopeGranted: boolean,
+): BhidSolanaWalletClaims {
+  if (!scopeGranted) {
+    return {
+      address: null,
+      verified: false,
+      verifiedAt: null,
+      network: null,
+      scopeGranted: false,
+      status: 'NOT_GRANTED',
+    };
+  }
+
+  const address = claims.solana_wallet_address;
+  const verifiedAt = parseMembershipExpiry(claims.solana_wallet_verified_at);
+  let validAddress: string | null = null;
+  if (typeof address === 'string') {
+    try {
+      const publicKey = new PublicKey(address);
+      if (publicKey.toBase58() === address) validAddress = address;
+    } catch {
+      validAddress = null;
+    }
+  }
+
+  if (
+    claims.solana_wallet_verified === true &&
+    validAddress &&
+    verifiedAt &&
+    claims.solana_wallet_network === 'mainnet-beta'
+  ) {
+    return {
+      address: validAddress,
+      verified: true,
+      verifiedAt,
+      network: 'mainnet-beta',
+      scopeGranted: true,
+      status: 'VERIFIED',
+    };
+  }
+
+  const hasAnyWalletClaim = [
+    'solana_wallet_address',
+    'solana_wallet_verified',
+    'solana_wallet_verified_at',
+    'solana_wallet_network',
+  ].some((claim) => Object.hasOwn(claims, claim));
+
+  return {
+    address: null,
+    verified: false,
+    verifiedAt: null,
+    network: null,
+    scopeGranted: true,
+    status: hasAnyWalletClaim ? 'INVALID' : 'MISSING',
+  };
+}
+
 function profileFromCache(
   row: CachedBhidProfileRow,
 ): BhidProfile {
@@ -328,6 +413,7 @@ function diagnosticFor(
   claims: Record<string, unknown> | null,
   membership: BhidMembershipClaims | null = null,
   verification: BhidVerificationClaims | null = null,
+  wallet: BhidSolanaWalletClaims | null = null,
 ): BhidUserInfoDiagnostic {
   const claimExists = (claim: string) =>
     claims !== null && Object.hasOwn(claims, claim);
@@ -338,14 +424,21 @@ function diagnosticFor(
       effectiveGrantedScopes.includes('membership'),
     verificationScopeGranted:
       effectiveGrantedScopes.includes('verification'),
+    solanaWalletScopeGranted:
+      effectiveGrantedScopes.includes('solana_wallet'),
     userInfoSucceeded,
     subjectMatched,
     membershipTierPresent: claimExists('membership_tier'),
     membershipExpiryPresent: claimExists('membership_expires_at'),
     verificationLevelPresent: claimExists('verification_level'),
     verificationTierPresent: claimExists('verification_tier'),
+    solanaWalletAddressPresent: claimExists('solana_wallet_address'),
+    solanaWalletVerifiedPresent: claimExists('solana_wallet_verified'),
+    solanaWalletVerifiedAtPresent: claimExists('solana_wallet_verified_at'),
+    solanaWalletNetworkPresent: claimExists('solana_wallet_network'),
     membershipCacheStatus: membership?.status ?? 'UNKNOWN',
     verificationCacheStatus: verification?.status ?? 'UNKNOWN',
+    solanaWalletCacheStatus: wallet?.status ?? 'UNKNOWN',
   };
 }
 
@@ -364,13 +457,19 @@ export async function resolveBhidProfileWithDiagnostic(
   profile: BhidProfile;
   membership: BhidMembershipClaims;
   verification: BhidVerificationClaims;
+  wallet: BhidSolanaWalletClaims;
   diagnostic: BhidUserInfoDiagnostic;
 }> {
-  const endpoint = config.serverMetadata().userinfo_endpoint;
+  const issuer = process.env.BHID_ISSUER;
+  if (!issuer) {
+    throw new Error('BHID_ISSUER must be configured');
+  }
+  const issuerBase = issuer.replace(/\/+$/, '');
+  const endpoint = `${issuerBase}/api/oauth/userinfo`;
 
-  if (!endpoint || new URL(endpoint).protocol !== 'https:') {
+  if (new URL(endpoint).protocol !== 'https:') {
     throw new Error(
-      'BHID UserInfo endpoint must be advertised over HTTPS',
+      'BHID UserInfo endpoint must use HTTPS',
     );
   }
 
@@ -420,6 +519,8 @@ export async function resolveBhidProfileWithDiagnostic(
     effectiveGrantedScopes.includes('membership');
   const verificationScopeGranted =
     effectiveGrantedScopes.includes('verification');
+  const solanaWalletScopeGranted =
+    effectiveGrantedScopes.includes('solana_wallet');
   const synchronizedAt = Date.now();
   const membership = parseMembershipClaims(
     claimRecord,
@@ -430,6 +531,10 @@ export async function resolveBhidProfileWithDiagnostic(
     claimRecord,
     verificationScopeGranted,
   );
+  const wallet = parseBhidSolanaWalletClaims(
+    claimRecord,
+    solanaWalletScopeGranted,
+  );
   const diagnostic = diagnosticFor(
     effectiveGrantedScopes,
     true,
@@ -437,6 +542,7 @@ export async function resolveBhidProfileWithDiagnostic(
     claimRecord,
     membership,
     verification,
+    wallet,
   );
 
   if (!subjectMatched) {
@@ -447,6 +553,7 @@ export async function resolveBhidProfileWithDiagnostic(
     profile: profileFromUserInfo(userInfo),
     membership,
     verification,
+    wallet,
     diagnostic,
   };
 }
@@ -481,6 +588,7 @@ export async function saveBhidProfileSnapshot(
   profile: BhidProfile,
   membership: BhidMembershipClaims,
   verification: BhidVerificationClaims,
+  wallet: BhidSolanaWalletClaims,
 ) {
   if (!profile.sub) {
     throw new Error(
@@ -503,14 +611,22 @@ export async function saveBhidProfileSnapshot(
        verification_level,
        verification_tier,
        verification_claim_status,
-       verification_synced_at
+       verification_synced_at,
+       solana_wallet_address,
+       solana_wallet_verified,
+       solana_wallet_verified_at,
+       solana_wallet_network,
+       solana_wallet_scope_granted,
+       solana_wallet_synced_at
      )
      VALUES (
        $1, $2, $3, $4, $5, CURRENT_TIMESTAMP,
        $6, $7, $8,
        CASE WHEN $9::boolean THEN CURRENT_TIMESTAMP ELSE NULL END,
        $10, $11, $12,
-       CASE WHEN $13::boolean THEN CURRENT_TIMESTAMP ELSE NULL END
+       CASE WHEN $13::boolean THEN CURRENT_TIMESTAMP ELSE NULL END,
+       $14, $15, $16, $17, $18,
+       CASE WHEN $18::boolean THEN CURRENT_TIMESTAMP ELSE NULL END
      )
      ON CONFLICT (bhid_sub)
      DO UPDATE SET
@@ -544,6 +660,27 @@ export async function saveBhidProfileSnapshot(
        verification_synced_at = CASE
          WHEN $13::boolean THEN CURRENT_TIMESTAMP
          ELSE bhid_profile_cache.verification_synced_at
+       END,
+       solana_wallet_address = CASE
+         WHEN $18::boolean THEN EXCLUDED.solana_wallet_address
+         ELSE NULL
+       END,
+       solana_wallet_verified = CASE
+         WHEN $18::boolean THEN EXCLUDED.solana_wallet_verified
+         ELSE FALSE
+       END,
+       solana_wallet_verified_at = CASE
+         WHEN $18::boolean THEN EXCLUDED.solana_wallet_verified_at
+         ELSE NULL
+       END,
+       solana_wallet_network = CASE
+         WHEN $18::boolean THEN EXCLUDED.solana_wallet_network
+         ELSE NULL
+       END,
+       solana_wallet_scope_granted = $18::boolean,
+       solana_wallet_synced_at = CASE
+         WHEN $18::boolean THEN CURRENT_TIMESTAMP
+         ELSE bhid_profile_cache.solana_wallet_synced_at
        END`,
     [
       profile.sub,
@@ -559,8 +696,69 @@ export async function saveBhidProfileSnapshot(
       verification.tier,
       verification.status,
       verification.scopeGranted,
+      wallet.address,
+      wallet.verified,
+      wallet.verifiedAt,
+      wallet.network,
+      wallet.scopeGranted,
     ],
   );
+}
+
+export async function clearBhidWalletForSubject(subject: string) {
+  await db.query(
+    `UPDATE bhid_profile_cache
+     SET solana_wallet_address = NULL,
+         solana_wallet_verified = FALSE,
+         solana_wallet_verified_at = NULL,
+         solana_wallet_network = NULL,
+         solana_wallet_scope_granted = FALSE
+     WHERE bhid_sub = $1`,
+    [subject],
+  );
+}
+
+export type CachedBhidWallet = {
+  address: string | null;
+  verified: boolean;
+  verifiedAt: Date | null;
+  network: string | null;
+  scopeGranted: boolean;
+  syncedAt: Date | null;
+};
+
+export async function getCurrentBhidWallet(
+  expectedSubject: string,
+): Promise<CachedBhidWallet | null> {
+  const result = await db.query<{
+    solana_wallet_address: string | null;
+    solana_wallet_verified: boolean;
+    solana_wallet_verified_at: Date | null;
+    solana_wallet_network: string | null;
+    solana_wallet_scope_granted: boolean;
+    solana_wallet_synced_at: Date | null;
+  }>(
+    `SELECT solana_wallet_address,
+            solana_wallet_verified,
+            solana_wallet_verified_at,
+            solana_wallet_network,
+            solana_wallet_scope_granted,
+            solana_wallet_synced_at
+     FROM bhid_profile_cache
+     WHERE bhid_sub = $1`,
+    [expectedSubject],
+  );
+  const row = result.rows[0];
+  if (!row) return null;
+
+  return {
+    address: row.solana_wallet_address,
+    verified: row.solana_wallet_verified,
+    verifiedAt: row.solana_wallet_verified_at,
+    network: row.solana_wallet_network,
+    scopeGranted: row.solana_wallet_scope_granted,
+    syncedAt: row.solana_wallet_synced_at,
+  };
 }
 
 /**

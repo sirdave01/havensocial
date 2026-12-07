@@ -1,5 +1,6 @@
 # database backup
 backups/
+migrations/
 
 .private-uploads/
 
