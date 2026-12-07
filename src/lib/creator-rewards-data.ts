@@ -33,6 +33,25 @@ export type CreatorRewardsOverview = {
 export async function getCreatorRewardsOverview(
   creatorId: string | number,
 ): Promise<CreatorRewardsOverview> {
+  const verificationColumns = await db.query<{ available: boolean }>(
+    `SELECT
+       EXISTS (
+         SELECT 1
+         FROM information_schema.columns
+         WHERE table_schema = current_schema()
+           AND table_name = 'creator_reward_ledger'
+           AND column_name = 'creator_verification_tier'
+       )
+       AND EXISTS (
+         SELECT 1
+         FROM information_schema.columns
+         WHERE table_schema = current_schema()
+           AND table_name = 'creator_reward_ledger'
+           AND column_name = 'creator_verification_level'
+       ) AS available`,
+  );
+  const hasVerificationColumns = verificationColumns.rows[0]?.available ?? false;
+
   const [account, withdrawals, earnings] = await Promise.all([
     db.query<{
       earned_hbt: string;
@@ -67,8 +86,9 @@ export async function getCreatorRewardsOverview(
     db.query<CreatorRewardHistoryEntry>(
       `SELECT reward_id::text,
               tweet_id::text,
-              creator_verification_tier,
-              creator_verification_level,
+              ${hasVerificationColumns
+                ? 'creator_verification_tier, creator_verification_level'
+                : 'NULL::text AS creator_verification_tier, NULL::smallint AS creator_verification_level'},
               reward_rate_hbt::text,
               reward_amount_hbt::text,
               created_at

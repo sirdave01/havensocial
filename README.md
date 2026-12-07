@@ -35,11 +35,12 @@ are rewarded at the author's verification-tier rate; community-only and other
 non-public posts are not eligible.
 
 BHID OAuth requires the HavenSocial OAuth application to be authorized for the
-`solana_wallet` scope. If BHID rejects that scope, update the application
-permissions in BHID; HavenSocial does not bypass BHID consent or scope checks.
-The wallet permission is requested only when a user chooses Connect wallet;
-ordinary sign-in does not request it. Users can connect their existing BHID
-account from the rewards page.
+`openid`, `profile`, `membership`, `verification`, and `wallet` scopes.
+HavenSocial uses the verified primary Solana wallet already on the user's BHID
+profile; it does not ask users to connect a wallet in HavenSocial. BHID manages
+authorization and remembers the user's granted access. If BHID rejects a
+requested scope, update the application permissions in BHID; HavenSocial does
+not bypass BHID consent or scope checks.
 
 Configure these server-only payout variables using `.env.example`:
 

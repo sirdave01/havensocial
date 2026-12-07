@@ -5,7 +5,7 @@ import { getLinkedUser } from '@/lib/linked-user';
 const errors: Record<string, string> = {
   oauth_state: 'Your sign-in session expired. Please try again.',
   oauth_denied: 'BHID sign-in was cancelled.',
-  invalid_scope: 'Sign in could not be completed. Please try again.',
+  invalid_scope: 'HavenSocial could not get the access it needs from BHID. Please try again, or contact support if this continues.',
   oauth_provider_error: 'BHID could not complete sign-in. Please try again.',
   oauth_callback: 'BHID sign-in could not be completed. Please try again.',
   account_unavailable: 'This HavenSocial account is not currently active.',

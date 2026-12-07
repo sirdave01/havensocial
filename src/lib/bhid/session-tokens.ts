@@ -11,6 +11,7 @@ import {
   decryptBhidAccessToken,
   decryptBhidRefreshToken,
 } from './token-vault';
+import { BHID_WALLET_SCOPE } from './oauth';
 import {
   clearBhidWalletForSubject,
   resolveBhidProfileWithDiagnostic,
@@ -128,7 +129,7 @@ export async function clearCurrentBhidWalletAuthorization(
     await removeCurrentBhidScope(
       session.appSessionToken,
       userId,
-      'solana_wallet',
+      BHID_WALLET_SCOPE,
     );
   }
   await clearBhidWalletForSubject(bhidSubject);
@@ -143,7 +144,7 @@ export async function refreshCurrentBhidWallet(
     throw new Error('Current BHID authorization is unavailable');
   }
 
-  if (!authorization.grantedScopes.includes('solana_wallet')) {
+  if (!authorization.grantedScopes.includes(BHID_WALLET_SCOPE)) {
     await clearCurrentBhidWalletAuthorization(userId, bhidSubject);
     return {
       address: null,

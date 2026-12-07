@@ -25,10 +25,11 @@ import {
 import {
   createAppSession,
   getHavenSession,
-  updateCurrentAppSessionBhidTokens,
 } from '@/lib/session';
-import { clearCurrentBhidWalletAuthorization } from '@/lib/bhid/session-tokens';
-import { parseBhidGrantedScopes } from '@/lib/bhid/oauth';
+import {
+  BHID_WALLET_SCOPE,
+  parseBhidGrantedScopes,
+} from '@/lib/bhid/oauth';
 
 export const runtime = 'nodejs';
 
@@ -53,7 +54,7 @@ function logBhidSyncDiagnostic(
     solanaWalletAddressPresent: boolean;
     solanaWalletVerifiedPresent: boolean;
     solanaWalletVerifiedAtPresent: boolean;
-    solanaWalletNetworkPresent: boolean;
+    walletsPresent: boolean;
     membershipCacheStatus: string;
     verificationCacheStatus: string;
     solanaWalletCacheStatus: string;
@@ -93,26 +94,6 @@ export async function GET(request: NextRequest) {
     });
 
     await session.save();
-
-    if (
-      errorCode === 'invalid_scope' &&
-      transaction.expectedSubject &&
-      session.appSessionToken
-    ) {
-      const currentUser = await findBhidUser(transaction.expectedSubject);
-      if (currentUser) {
-        await clearCurrentBhidWalletAuthorization(
-          currentUser.users_id,
-          transaction.expectedSubject,
-        );
-        return NextResponse.redirect(
-          new URL(
-            '/creator-rewards?error=bhid_scope_unavailable',
-            getHavenSocialOrigin(),
-          ),
-        );
-      }
-    }
 
     const loginError =
       errorCode === 'invalid_scope'
@@ -161,19 +142,6 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    if (
-      transaction.expectedSubject &&
-      idTokenClaims.sub !== transaction.expectedSubject
-    ) {
-      await session.save();
-      return NextResponse.redirect(
-        new URL(
-          '/creator-rewards?error=bhid_account_mismatch',
-          getHavenSocialOrigin(),
-        ),
-      );
-    }
-
     // Do not provision accounts until trusted UserInfo has been verified.
     const linkedUser = await findBhidUser(idTokenClaims.sub);
 
@@ -196,7 +164,7 @@ export async function GET(request: NextRequest) {
     const verificationScopeGranted =
       effectiveGrantedScopes.includes('verification');
     const solanaWalletScopeGranted =
-      effectiveGrantedScopes.includes('solana_wallet');
+      effectiveGrantedScopes.includes(BHID_WALLET_SCOPE);
 
     let profile: BhidProfile;
     let membership: BhidMembershipClaims | undefined;
@@ -237,7 +205,7 @@ export async function GET(request: NextRequest) {
               solanaWalletAddressPresent: false,
               solanaWalletVerifiedPresent: false,
               solanaWalletVerifiedAtPresent: false,
-              solanaWalletNetworkPresent: false,
+              walletsPresent: false,
               membershipCacheStatus: 'UNKNOWN',
               verificationCacheStatus: 'UNKNOWN',
               solanaWalletCacheStatus: 'UNKNOWN',
@@ -278,13 +246,6 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    if (transaction.expectedSubject && !solanaWalletScopeGranted) {
-      await clearCurrentBhidWalletAuthorization(
-        user.users_id,
-        idTokenClaims.sub,
-      );
-    }
-
     // Persist the user's BHID profile independently of their session.
     if (userInfoSucceeded) {
       callbackStage = 'profile_cache';
@@ -319,27 +280,13 @@ export async function GET(request: NextRequest) {
     // Create the HavenSocial application session.
     callbackStage = 'app_session_creation';
 
-    if (transaction.expectedSubject) {
-      if (!session.appSessionToken) {
-        throw new Error('Wallet reauthorization session is missing');
-      }
-      await updateCurrentAppSessionBhidTokens(
-        session.appSessionToken,
-        user.users_id,
-        tokens.access_token,
-        accessTokenExpiresAt,
-        tokens.refresh_token,
-        effectiveGrantedScopes,
-      );
-    } else {
-      session.appSessionToken = await createAppSession(
-        user.users_id,
-        tokens.access_token,
-        accessTokenExpiresAt,
-        tokens.refresh_token,
-        effectiveGrantedScopes,
-      );
-    }
+    session.appSessionToken = await createAppSession(
+      user.users_id,
+      tokens.access_token,
+      accessTokenExpiresAt,
+      tokens.refresh_token,
+      effectiveGrantedScopes,
+    );
 
     // Persist the authenticated session.
     callbackStage = 'session_persistence';

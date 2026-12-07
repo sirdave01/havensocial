@@ -190,7 +190,7 @@ export async function POST(request: Request) {
     return NextResponse.json(
       {
         code: 'BHID_SOLANA_WALLET_SCOPE_MISSING',
-        message: 'Connect or reauthorize BHID to grant the solana_wallet scope before requesting a withdrawal.',
+        message: 'Your current BHID authorization does not include wallet access. HavenSocial requests it during the normal BHID sign-in; no separate wallet connection is needed.',
       },
       { status: 409 },
     );

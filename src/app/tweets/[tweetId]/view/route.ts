@@ -272,33 +272,82 @@ export async function POST(
           [creator.creator_id],
         );
 
-        const insertedReward = await connection.query<{ reward_id: string }>(
-          `INSERT INTO creator_reward_ledger (
-             creator_id,
-             tweet_id,
-             viewer_id,
-             view_id,
-             creator_verification_tier,
-             creator_verification_level,
-             reward_rate_hbt,
-             reward_amount_hbt
-           )
-           SELECT $1, $2, $3, $4, $5, $6, $7::numeric, $7::numeric
-           WHERE $8::numeric + $7::numeric <= $9::numeric
-           ON CONFLICT (tweet_id, viewer_id) DO NOTHING
-           RETURNING reward_id`,
-          [
-            creator.creator_id,
-            tweetId,
-            user.users_id,
-            view.view_id,
-            creator.verification_tier.trim().toUpperCase(),
-            creator.verification_level,
-            rate,
-            budget.earned_hbt,
-            budget.allocated_hbt,
-          ],
+        const verificationColumns = await connection.query<{
+          available: boolean;
+        }>(
+          `SELECT
+             EXISTS (
+               SELECT 1
+               FROM information_schema.columns
+               WHERE table_schema = current_schema()
+                 AND table_name = 'creator_reward_ledger'
+                 AND column_name = 'creator_verification_tier'
+             )
+             AND EXISTS (
+               SELECT 1
+               FROM information_schema.columns
+               WHERE table_schema = current_schema()
+                 AND table_name = 'creator_reward_ledger'
+                 AND column_name = 'creator_verification_level'
+             ) AS available`,
         );
+        const hasVerificationColumns =
+          verificationColumns.rows[0]?.available ?? false;
+        const creatorTier = creator.verification_tier.trim().toUpperCase();
+        const insertedReward = hasVerificationColumns
+          ? await connection.query<{ reward_id: string }>(
+              `INSERT INTO creator_reward_ledger (
+                 creator_id,
+                 tweet_id,
+                 viewer_id,
+                 view_id,
+                 creator_verification_tier,
+                 creator_verification_level,
+                 creator_membership_tier,
+                 reward_rate_hbt,
+                 reward_amount_hbt
+               )
+               SELECT $1, $2, $3, $4, $5, $6, $5, $7::numeric, $7::numeric
+               WHERE $8::numeric + $7::numeric <= $9::numeric
+               ON CONFLICT (tweet_id, viewer_id) DO NOTHING
+               RETURNING reward_id`,
+              [
+                creator.creator_id,
+                tweetId,
+                user.users_id,
+                view.view_id,
+                creatorTier,
+                creator.verification_level,
+                rate,
+                budget.earned_hbt,
+                budget.allocated_hbt,
+              ],
+            )
+          : await connection.query<{ reward_id: string }>(
+              `INSERT INTO creator_reward_ledger (
+                 creator_id,
+                 tweet_id,
+                 viewer_id,
+                 view_id,
+                 creator_membership_tier,
+                 reward_rate_hbt,
+                 reward_amount_hbt
+               )
+               SELECT $1, $2, $3, $4, $5, $6::numeric, $6::numeric
+               WHERE $7::numeric + $6::numeric <= $8::numeric
+               ON CONFLICT (tweet_id, viewer_id) DO NOTHING
+               RETURNING reward_id`,
+              [
+                creator.creator_id,
+                tweetId,
+                user.users_id,
+                view.view_id,
+                creatorTier,
+                rate,
+                budget.earned_hbt,
+                budget.allocated_hbt,
+              ],
+            );
 
         const reward = insertedReward.rows[0];
         if (reward) {
@@ -325,19 +374,23 @@ export async function POST(
             [creator.creator_id, rate, reward.reward_id],
           );
           await connection.query(
-            `UPDATE tweet_views
-             SET creator_verification_tier_snapshot = $1,
-                 creator_verification_level_snapshot = $2,
-                 creator_tier_snapshot_at = CURRENT_TIMESTAMP
-             WHERE view_id = $3`,
-            [
-              creator.verification_tier.trim().toUpperCase(),
-              creator.verification_level,
-              view.view_id,
-            ],
+            hasVerificationColumns
+              ? `UPDATE tweet_views
+                 SET creator_verification_tier_snapshot = $1,
+                     creator_verification_level_snapshot = $2,
+                     creator_tier_snapshot = $1,
+                     creator_tier_snapshot_at = CURRENT_TIMESTAMP
+                 WHERE view_id = $3`
+              : `UPDATE tweet_views
+                 SET creator_tier_snapshot = $1,
+                     creator_tier_snapshot_at = CURRENT_TIMESTAMP
+                 WHERE view_id = $2`,
+            hasVerificationColumns
+              ? [creatorTier, creator.verification_level, view.view_id]
+              : [creatorTier, view.view_id],
           );
           rewarded = true;
-          rewardTier = creator.verification_tier.trim().toUpperCase();
+          rewardTier = creatorTier;
           rewardAmount = rate;
         }
       }

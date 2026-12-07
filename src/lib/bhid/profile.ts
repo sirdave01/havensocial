@@ -4,6 +4,7 @@ import type { UserInfoResponse } from 'openid-client';
 import { PublicKey } from '@solana/web3.js';
 
 import { db } from '../../models/db.js';
+import { BHID_WALLET_SCOPE } from './oauth.ts';
 
 // ==================== PROFILE TYPES ====================
 
@@ -78,7 +79,7 @@ export type BhidUserInfoDiagnostic = {
   solanaWalletAddressPresent: boolean;
   solanaWalletVerifiedPresent: boolean;
   solanaWalletVerifiedAtPresent: boolean;
-  solanaWalletNetworkPresent: boolean;
+  walletsPresent: boolean;
   membershipCacheStatus: BhidMembershipClaimStatus | 'UNKNOWN';
   verificationCacheStatus: BhidVerificationClaimStatus | 'UNKNOWN';
   solanaWalletCacheStatus: BhidSolanaWalletClaims['status'] | 'UNKNOWN';
@@ -341,8 +342,8 @@ export function parseBhidSolanaWalletClaims(
     };
   }
 
-  const address = claims.solana_wallet_address;
-  const verifiedAt = parseMembershipExpiry(claims.solana_wallet_verified_at);
+  const address = claims.wallet_address;
+  const verifiedAt = parseMembershipExpiry(claims.wallet_verified_at);
   let validAddress: string | null = null;
   if (typeof address === 'string') {
     try {
@@ -354,10 +355,9 @@ export function parseBhidSolanaWalletClaims(
   }
 
   if (
-    claims.solana_wallet_verified === true &&
+    claims.wallet_verified === true &&
     validAddress &&
-    verifiedAt &&
-    claims.solana_wallet_network === 'mainnet-beta'
+    verifiedAt
   ) {
     return {
       address: validAddress,
@@ -370,10 +370,10 @@ export function parseBhidSolanaWalletClaims(
   }
 
   const hasAnyWalletClaim = [
-    'solana_wallet_address',
-    'solana_wallet_verified',
-    'solana_wallet_verified_at',
-    'solana_wallet_network',
+    'wallet_address',
+    'wallet_verified',
+    'wallet_verified_at',
+    'wallets',
   ].some((claim) => Object.hasOwn(claims, claim));
 
   return {
@@ -425,17 +425,17 @@ function diagnosticFor(
     verificationScopeGranted:
       effectiveGrantedScopes.includes('verification'),
     solanaWalletScopeGranted:
-      effectiveGrantedScopes.includes('solana_wallet'),
+      effectiveGrantedScopes.includes(BHID_WALLET_SCOPE),
     userInfoSucceeded,
     subjectMatched,
     membershipTierPresent: claimExists('membership_tier'),
     membershipExpiryPresent: claimExists('membership_expires_at'),
     verificationLevelPresent: claimExists('verification_level'),
     verificationTierPresent: claimExists('verification_tier'),
-    solanaWalletAddressPresent: claimExists('solana_wallet_address'),
-    solanaWalletVerifiedPresent: claimExists('solana_wallet_verified'),
-    solanaWalletVerifiedAtPresent: claimExists('solana_wallet_verified_at'),
-    solanaWalletNetworkPresent: claimExists('solana_wallet_network'),
+    solanaWalletAddressPresent: claimExists('wallet_address'),
+    solanaWalletVerifiedPresent: claimExists('wallet_verified'),
+    solanaWalletVerifiedAtPresent: claimExists('wallet_verified_at'),
+    walletsPresent: claimExists('wallets'),
     membershipCacheStatus: membership?.status ?? 'UNKNOWN',
     verificationCacheStatus: verification?.status ?? 'UNKNOWN',
     solanaWalletCacheStatus: wallet?.status ?? 'UNKNOWN',
@@ -520,7 +520,7 @@ export async function resolveBhidProfileWithDiagnostic(
   const verificationScopeGranted =
     effectiveGrantedScopes.includes('verification');
   const solanaWalletScopeGranted =
-    effectiveGrantedScopes.includes('solana_wallet');
+    effectiveGrantedScopes.includes(BHID_WALLET_SCOPE);
   const synchronizedAt = Date.now();
   const membership = parseMembershipClaims(
     claimRecord,

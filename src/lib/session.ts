@@ -12,7 +12,6 @@ export type OAuthTransaction = {
   nonce: string;
   codeVerifier: string;
   scopes?: string[];
-  expectedSubject?: string;
 };
 
 export type HavenSession = {

@@ -10,27 +10,29 @@ import {
 import { db } from '../models/db.js';
 import {
   BHID_OAUTH_SCOPES,
+  BHID_WALLET_SCOPE,
   parseBhidGrantedScopes,
 } from './bhid/oauth.ts';
 
 const primaryWallet = 'AKnL4NNf3DGWZJS6cPknBuEGnVsV4A4m5tgebLHaRSZ9';
 const changedPrimaryWallet = '9hSR6S7WPtxmTojgo6GG3k4yDPecgJY292j7xrsUGWBu';
 const walletClaims = (address = primaryWallet) => ({
-  solana_wallet_address: address,
-  solana_wallet_verified: true,
-  solana_wallet_verified_at: '2026-12-01T10:20:30.000Z',
-  solana_wallet_network: 'mainnet-beta',
+  wallet_address: address,
+  wallet_verified: true,
+  wallet_verified_at: '2026-12-01T10:20:30.000Z',
 });
 
-test('ordinary sign-in scopes do not request the optional wallet connection', () => {
+test('ordinary sign-in requests BHID wallet access with the other profile scopes', () => {
   assert.deepEqual(BHID_OAUTH_SCOPES, [
     'openid',
     'profile',
     'membership',
     'verification',
+    BHID_WALLET_SCOPE,
   ]);
+  assert.equal(BHID_OAUTH_SCOPES.includes(BHID_WALLET_SCOPE), true);
   assert.deepEqual(
-    parseBhidGrantedScopes('openid profile membership verification'),
+    parseBhidGrantedScopes('openid profile membership verification wallet'),
     [...BHID_OAUTH_SCOPES],
   );
   assert.deepEqual(parseBhidGrantedScopes(undefined), [...BHID_OAUTH_SCOPES]);
@@ -50,10 +52,10 @@ test('an authorized UserInfo response with omitted wallet claims clears the wall
   assert.equal(parsed.verified, false);
 });
 
-test('unverified, malformed, and wrong-network wallet claims are rejected', () => {
+test('unverified, malformed, and invalid-date wallet claims are rejected', () => {
   assert.equal(
     parseBhidSolanaWalletClaims(
-      { ...walletClaims(), solana_wallet_verified: false },
+      { ...walletClaims(), wallet_verified: false },
       true,
     ).status,
     'INVALID',
@@ -67,21 +69,14 @@ test('unverified, malformed, and wrong-network wallet claims are rejected', () =
   );
   assert.equal(
     parseBhidSolanaWalletClaims(
-      { ...walletClaims(), solana_wallet_network: 'devnet' },
+      { ...walletClaims(), wallet_verified_at: 'not-a-date' },
       true,
     ).status,
     'INVALID',
   );
   assert.equal(
     parseBhidSolanaWalletClaims(
-      { ...walletClaims(), solana_wallet_verified_at: 'not-a-date' },
-      true,
-    ).status,
-    'INVALID',
-  );
-  assert.equal(
-    parseBhidSolanaWalletClaims(
-      { ...walletClaims(), solana_wallet_verified_at: '2026-02-30T10:20:30Z' },
+      { ...walletClaims(), wallet_verified_at: '2026-02-30T10:20:30Z' },
       true,
     ).status,
     'INVALID',
@@ -104,7 +99,7 @@ test('UserInfo accepts only claims tied to the currently authenticated BHID subj
         { serverMetadata: () => ({}) },
         'server-only-token',
         'current-bhid-user',
-        ['openid', 'solana_wallet'],
+        ['openid', 'wallet'],
       ),
       (error) => {
         assert.ok(error instanceof BhidUserInfoError);
@@ -126,6 +121,8 @@ test('a changed BHID primary wallet is used instead of the former primary', () =
     true,
   );
   assert.equal(first.address, primaryWallet);
+  assert.equal(first.status, 'VERIFIED');
+  assert.equal(first.network, 'mainnet-beta');
   assert.equal(second.address, changedPrimaryWallet);
 });
 

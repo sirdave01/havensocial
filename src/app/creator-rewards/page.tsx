@@ -20,13 +20,8 @@ function displayDate(value: Date | string | null) {
       }).format(date);
 }
 
-export default async function CreatorRewardsPage({
-  searchParams,
-}: {
-  searchParams: Promise<{ error?: string }>;
-}) {
+export default async function CreatorRewardsPage() {
   const user = await requireLinkedUser();
-  const { error } = await searchParams;
   const [rewards, wallet] = await Promise.all([
     getCreatorRewardsOverview(user.users_id),
     getCurrentBhidWallet(user.bhid_sub),
@@ -74,19 +69,9 @@ export default async function CreatorRewardsPage({
             Destination is always your verified primary BHID Solana wallet.
           </p>
           <p>
-            Reward wallet: <strong>{wallet?.scopeGranted ? 'Connected' : 'Not connected'}</strong>
+            BHID wallet access:{' '}
+            <strong>{wallet?.scopeGranted ? 'Granted' : 'Not granted'}</strong>
           </p>
-          {error === 'bhid_scope_unavailable' && (
-            <p role="alert" className="creator-rewards-notice">
-              We couldn't connect your wallet. Please try again later.
-            </p>
-          )}
-          {error === 'bhid_account_mismatch' && (
-            <p role="alert" className="creator-rewards-notice">
-              Please sign in with the BHID account linked to HavenSocial. Your
-              wallet was not changed.
-            </p>
-          )}
           {wallet?.scopeGranted && wallet.address && (
             <p>
               Address: <code>{wallet.address.slice(0, 4)}…{wallet.address.slice(-4)}</code>
@@ -101,14 +86,14 @@ export default async function CreatorRewardsPage({
           </p>
           {!wallet?.scopeGranted && (
             <p role="status" className="creator-rewards-notice">
-              To receive rewards, sign out of BHID, choose Connect wallet, then
-              sign in again and approve the connection.
+              HavenSocial requests access to the verified primary Solana wallet
+              on your BHID profile during sign-in.
             </p>
           )}
           {wallet?.scopeGranted && !walletReady && (
             <p role="status" className="creator-rewards-notice">
               Your wallet isn't ready for rewards yet. Verify your primary Solana
-              wallet with BHID, then connect it again.
+              wallet on your BHID profile.
             </p>
           )}
           {wallet?.syncedAt && (
@@ -122,11 +107,6 @@ export default async function CreatorRewardsPage({
           {!availableMeetsMinimum && (
             <p>Your available balance must be at least {MINIMUM_WITHDRAWAL_HBT} HBT.</p>
           )}
-          <p>
-            <a href="/auth/bhid?reauthorize=wallet">
-              {wallet?.scopeGranted ? 'Refresh connected wallet' : 'Connect wallet'}
-            </a>
-          </p>
         </div>
         <CreatorWithdrawalForm
           availableHbt={rewards.availableHbt}
