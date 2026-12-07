@@ -14,6 +14,8 @@ import { getTweetWithReplies } from '../../../../models/tweets.js';
 import MediaPreview from '@/app/components/MediaPreview';
 import MembershipBadge from '@/app/components/MembershipBadge';
 import VerificationBadge from '@/app/components/VerificationBadge';
+import ViewTracker from '@/app/components/ViewTracker';
+import { getLinkedUser } from '@/lib/linked-user';
 
 // ==================== CONFIGURATION ====================
 
@@ -349,7 +351,10 @@ export default async function SharedTweetPage({
     notFound();
   }
 
-  const data = await getShareData(tweetId);
+  const [data, viewer] = await Promise.all([
+    getShareData(tweetId),
+    getLinkedUser(),
+  ]);
 
   if (!data) {
     notFound();
@@ -381,7 +386,14 @@ export default async function SharedTweetPage({
           <p>Shared post</p>
         </div>
 
-        <article className="feed-item share-preview-card">
+        <article
+          className="feed-item share-preview-card"
+          data-view-tweet-id={String(tweet.tweet_id)}
+        >
+          {viewer && (
+            <ViewTracker tweetId={String(tweet.tweet_id)} />
+          )}
+
           {/* AUTHOR */}
 
           <header className="post-card-header">
