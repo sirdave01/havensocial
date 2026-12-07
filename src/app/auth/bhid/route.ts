@@ -3,7 +3,7 @@ import { NextResponse } from 'next/server';
 import { getBhidConfiguration, getBhidRedirectUri, getHavenSocialOrigin } from '@/lib/bhid';
 import { getLinkedUser } from '@/lib/linked-user';
 import { getHavenSession } from '@/lib/session';
-import { BHID_OAUTH_SCOPES } from '@/lib/bhid/oauth';
+import { BHID_OAUTH_SCOPES, BHID_WALLET_SCOPE } from '@/lib/bhid/oauth';
 
 export const runtime = 'nodejs';
 
@@ -21,11 +21,15 @@ export async function GET(request: Request) {
   const codeChallenge = await oidc.calculatePKCECodeChallenge(codeVerifier);
   const state = oidc.randomState();
   const nonce = oidc.randomNonce();
+  const requestedScopes = reauthorizeWallet
+    ? [...BHID_OAUTH_SCOPES, BHID_WALLET_SCOPE]
+    : [...BHID_OAUTH_SCOPES];
 
   session.oauth = {
     state,
     nonce,
     codeVerifier,
+    scopes: requestedScopes,
     ...(reauthorizeWallet && linkedUser
       ? { expectedSubject: linkedUser.bhid_sub }
       : {}),
@@ -34,7 +38,7 @@ export async function GET(request: Request) {
 
   const parameters = new URLSearchParams({
     redirect_uri: getBhidRedirectUri(),
-    scope: BHID_OAUTH_SCOPES.join(' '),
+    scope: requestedScopes.join(' '),
     response_type: 'code',
     code_challenge: codeChallenge,
     code_challenge_method: 'S256',

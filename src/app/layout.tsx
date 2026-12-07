@@ -5,6 +5,7 @@ import type { ReactNode } from 'react';
 import './globals.css';
 import SiteHeader from './components/SiteHeader';
 import MessagePresenceHeartbeat from './components/MessagePresenceHeartbeat';
+import { getLinkedUser } from '@/lib/linked-user';
 
 export const metadata: Metadata = {
   title: 'HavenSocial',
@@ -19,18 +20,20 @@ export const metadata: Metadata = {
   },
 };
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: Readonly<{
   children: ReactNode;
 }>) {
+  const user = await getLinkedUser();
+
   return (
     <html lang="en" data-theme="light">
       <body>
         <SiteHeader />
 
         {/* App-wide online presence heartbeat */}
-        <MessagePresenceHeartbeat />
+        {user && <MessagePresenceHeartbeat />}
 
         {children}
 

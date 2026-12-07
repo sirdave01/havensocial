@@ -8,20 +8,33 @@ const HEARTBEAT_INTERVAL_MS = 25_000;
 export default function MessagePresenceHeartbeat() {
   useEffect(() => {
     let active = true;
+    let requestInProgress = false;
 
     const sendHeartbeat = async () => {
-      if (!active || document.visibilityState !== 'visible') return;
+      if (
+        !active ||
+        requestInProgress ||
+        document.visibilityState !== 'visible'
+      ) {
+        return;
+      }
 
+      requestInProgress = true;
       try {
-        await fetch('/api/messages/presence', {
+        const response = await fetch('/api/messages/presence', {
           method: 'POST',
           credentials: 'same-origin',
           cache: 'no-store',
           headers: { 'Content-Type': 'application/json' },
           body: '{}',
         });
+        if (response.status === 401) {
+          active = false;
+        }
       } catch {
         // Presence is best-effort; it naturally expires if the heartbeat stops.
+      } finally {
+        requestInProgress = false;
       }
     };
 

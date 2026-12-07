@@ -39,17 +39,23 @@ export async function POST(
   try {
     await connection.query('BEGIN');
 
-    const post = await connection.query<{ user_id: string | number }>(
-      `SELECT user_id
+    const post = await connection.query<{
+      user_id: string | number;
+      visibility: string;
+    }>(
+      `SELECT user_id, visibility
        FROM tweets
        WHERE tweet_id = $1
          AND is_deleted = FALSE
          AND deleted_at IS NULL`,
       [tweetId],
     );
-    if (!post.rows[0]) {
+    if (!post.rows[0] || post.rows[0].visibility !== 'PUBLIC') {
       await connection.query('ROLLBACK');
-      return NextResponse.json({ message: 'Post not found.' }, { status: 404 });
+      return NextResponse.json(
+        { message: 'Post not found or not public.' },
+        { status: 404 },
+      );
     }
 
     if (String(post.rows[0].user_id) === String(user.users_id)) {

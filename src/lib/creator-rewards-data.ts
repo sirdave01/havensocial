@@ -11,18 +11,29 @@ export type CreatorRewardWithdrawal = {
   failure_reason: string | null;
 };
 
+export type CreatorRewardHistoryEntry = {
+  reward_id: string;
+  tweet_id: string;
+  creator_verification_tier: string | null;
+  creator_verification_level: number | null;
+  reward_rate_hbt: string;
+  reward_amount_hbt: string;
+  created_at: Date | string;
+};
+
 export type CreatorRewardsOverview = {
   earnedHbt: string;
   availableHbt: string;
   pendingHbt: string;
   paidHbt: string;
+  earnings: CreatorRewardHistoryEntry[];
   withdrawals: CreatorRewardWithdrawal[];
 };
 
 export async function getCreatorRewardsOverview(
   creatorId: string | number,
 ): Promise<CreatorRewardsOverview> {
-  const [account, withdrawals] = await Promise.all([
+  const [account, withdrawals, earnings] = await Promise.all([
     db.query<{
       earned_hbt: string;
       available_hbt: string;
@@ -53,6 +64,20 @@ export async function getCreatorRewardsOverview(
        LIMIT 100`,
       [creatorId],
     ),
+    db.query<CreatorRewardHistoryEntry>(
+      `SELECT reward_id::text,
+              tweet_id::text,
+              creator_verification_tier,
+              creator_verification_level,
+              reward_rate_hbt::text,
+              reward_amount_hbt::text,
+              created_at
+       FROM creator_reward_ledger
+       WHERE creator_id = $1
+       ORDER BY created_at DESC
+       LIMIT 100`,
+      [creatorId],
+    ),
   ]);
   const totals = account.rows[0];
 
@@ -61,6 +86,7 @@ export async function getCreatorRewardsOverview(
     availableHbt: totals?.available_hbt ?? '0',
     pendingHbt: totals?.pending_hbt ?? '0',
     paidHbt: totals?.paid_hbt ?? '0',
+    earnings: earnings.rows,
     withdrawals: withdrawals.rows,
   };
 }

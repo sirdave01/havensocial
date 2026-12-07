@@ -6,7 +6,27 @@ export const CREATOR_REWARD_RATES = {
   DIAMOND: '0.1',
 } as const;
 
-export type CreatorMembershipTier = keyof typeof CREATOR_REWARD_RATES;
+export type CreatorVerificationTier = keyof typeof CREATOR_REWARD_RATES;
+
+export function getCreatorRewardRate(
+  verificationTier: string | null,
+  verificationLevel: number | null,
+): string | null {
+  if (
+    !verificationTier ||
+    !Number.isInteger(verificationLevel) ||
+    verificationLevel === null ||
+    verificationLevel < 0 ||
+    verificationLevel > 4
+  ) {
+    return null;
+  }
+
+  const tier = verificationTier.trim().toUpperCase();
+  return Object.hasOwn(CREATOR_REWARD_RATES, tier)
+    ? CREATOR_REWARD_RATES[tier as CreatorVerificationTier]
+    : null;
+}
 
 export const MINIMUM_WITHDRAWAL_HBT = '10';
 

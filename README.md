@@ -28,10 +28,18 @@ is a follow-up for databases where the earlier wallet migration could not find
 verification, and private Solana-wallet columns. It is safe to apply after the
 other two migrations.
 
+Apply `src/migrations/20261207_creator_verification_rewards.sql` after
+`20261205_creator_rewards.sql` to store the creator's verification tier and
+level with each content reward. Qualified views of PUBLIC posts and replies
+are rewarded at the author's verification-tier rate; community-only and other
+non-public posts are not eligible.
+
 BHID OAuth requires the HavenSocial OAuth application to be authorized for the
 `solana_wallet` scope. If BHID rejects that scope, update the application
 permissions in BHID; HavenSocial does not bypass BHID consent or scope checks.
-Creators can reauthorize their existing BHID session from the rewards page.
+The wallet permission is requested only when a user chooses Connect wallet;
+ordinary sign-in does not request it. Users can connect their existing BHID
+account from the rewards page.
 
 Configure these server-only payout variables using `.env.example`:
 

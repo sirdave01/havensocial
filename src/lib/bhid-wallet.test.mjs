@@ -22,16 +22,15 @@ const walletClaims = (address = primaryWallet) => ({
   solana_wallet_network: 'mainnet-beta',
 });
 
-test('OAuth keeps existing scopes and adds the verified-wallet scope', () => {
+test('ordinary sign-in scopes do not request the optional wallet connection', () => {
   assert.deepEqual(BHID_OAUTH_SCOPES, [
     'openid',
     'profile',
     'membership',
     'verification',
-    'solana_wallet',
   ]);
   assert.deepEqual(
-    parseBhidGrantedScopes('openid profile membership verification solana_wallet'),
+    parseBhidGrantedScopes('openid profile membership verification'),
     [...BHID_OAUTH_SCOPES],
   );
   assert.deepEqual(parseBhidGrantedScopes(undefined), [...BHID_OAUTH_SCOPES]);

@@ -54,7 +54,7 @@ export default async function CreatorRewardsPage({
       <header className="creator-rewards-header">
         <p className="creator-rewards-eyebrow">HAVENSOCIAL CREATOR PROGRAM</p>
         <h1>Creator rewards</h1>
-        <p>Earn HBT when authenticated community members view your public posts.</p>
+        <p>Earn HBT for qualified views of your public posts and replies.</p>
       </header>
 
       <section className="creator-rewards-balances" aria-label="Reward balances">
@@ -74,18 +74,17 @@ export default async function CreatorRewardsPage({
             Destination is always your verified primary BHID Solana wallet.
           </p>
           <p>
-            BHID wallet: <strong>{wallet?.scopeGranted ? 'Connected' : 'Not connected'}</strong>
+            Reward wallet: <strong>{wallet?.scopeGranted ? 'Connected' : 'Not connected'}</strong>
           </p>
           {error === 'bhid_scope_unavailable' && (
             <p role="alert" className="creator-rewards-notice">
-              BHID rejected the requested <code>solana_wallet</code> scope.
-              The HavenSocial OAuth application must be authorized for that scope in BHID.
+              We couldn't connect your wallet. Please try again later.
             </p>
           )}
           {error === 'bhid_account_mismatch' && (
             <p role="alert" className="creator-rewards-notice">
-              The BHID account did not match your signed-in HavenSocial account.
-              Your wallet was not changed.
+              Please sign in with the BHID account linked to HavenSocial. Your
+              wallet was not changed.
             </p>
           )}
           {wallet?.scopeGranted && wallet.address && (
@@ -94,22 +93,22 @@ export default async function CreatorRewardsPage({
             </p>
           )}
           <p>
-            Verification: <strong>{wallet?.verified ? 'Verified' : 'Not verified'}</strong>
-            {' · '}Network: <strong>{wallet?.network ?? 'Unavailable'}</strong>
+            Wallet verification:{' '}
+            <strong>{wallet?.verified ? 'Verified' : 'Needs verification'}</strong>
           </p>
           <p>
             Wallet ready for withdrawals: <strong>{walletReady ? 'Yes' : 'No'}</strong>
           </p>
           {!wallet?.scopeGranted && (
             <p role="status" className="creator-rewards-notice">
-              Connect or reauthorize BHID to grant the <code>solana_wallet</code> scope.
-              BHID must authorize this permission for the HavenSocial OAuth application.
+              To receive rewards, sign out of BHID, choose Connect wallet, then
+              sign in again and approve the connection.
             </p>
           )}
           {wallet?.scopeGranted && !walletReady && (
             <p role="status" className="creator-rewards-notice">
-              BHID has not returned a verified primary Solana wallet for this account.
-              Verify a primary SOLANA wallet in BHID, then refresh it here.
+              Your wallet isn't ready for rewards yet. Verify your primary Solana
+              wallet with BHID, then connect it again.
             </p>
           )}
           {wallet?.syncedAt && (
@@ -117,14 +116,16 @@ export default async function CreatorRewardsPage({
           )}
           {payoutConfiguration.enabled ? null : (
             <p role="status" className="creator-rewards-notice">
-              {payoutConfiguration.message}
+              Withdrawals are temporarily unavailable. Please check back later.
             </p>
           )}
           {!availableMeetsMinimum && (
             <p>Your available balance must be at least {MINIMUM_WITHDRAWAL_HBT} HBT.</p>
           )}
           <p>
-            Reauthorize: <a href="/auth/bhid?reauthorize=wallet">Connect or refresh BHID wallet access</a>
+            <a href="/auth/bhid?reauthorize=wallet">
+              {wallet?.scopeGranted ? 'Refresh connected wallet' : 'Connect wallet'}
+            </a>
           </p>
         </div>
         <CreatorWithdrawalForm
@@ -133,6 +134,40 @@ export default async function CreatorRewardsPage({
           payoutsEnabled={payoutConfiguration.enabled}
           availableMeetsMinimum={availableMeetsMinimum}
         />
+      </section>
+
+      <section className="creator-rewards-panel">
+        <h2>Content earnings</h2>
+        {rewards.earnings.length ? (
+          <div className="creator-rewards-history">
+            {rewards.earnings.map((earning) => (
+              <article
+                className="creator-rewards-history-item"
+                key={earning.reward_id}
+              >
+                <div>
+                  <strong>+{formatHbtAmount(earning.reward_amount_hbt)} HBT</strong>
+                  <span>
+                    Public post #{earning.tweet_id}
+                    {earning.creator_verification_tier && (
+                      <>
+                        {' · '}{earning.creator_verification_tier} verification
+                        {earning.creator_verification_level !== null &&
+                          `, level ${earning.creator_verification_level}`}
+                      </>
+                    )}
+                  </span>
+                  <span>{displayDate(earning.created_at)}</span>
+                </div>
+                <span>{formatHbtAmount(earning.reward_rate_hbt)} HBT / view</span>
+              </article>
+            ))}
+          </div>
+        ) : (
+          <p className="creator-rewards-empty">
+            No content earnings yet. Rewards are added when people view your public posts.
+          </p>
+        )}
       </section>
 
       <section className="creator-rewards-panel">

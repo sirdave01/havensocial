@@ -11,6 +11,7 @@ export type OAuthTransaction = {
   state: string;
   nonce: string;
   codeVerifier: string;
+  scopes?: string[];
   expectedSubject?: string;
 };
 

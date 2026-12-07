@@ -3,8 +3,9 @@ export const BHID_OAUTH_SCOPES = [
   'profile',
   'membership',
   'verification',
-  'solana_wallet',
 ] as const;
+
+export const BHID_WALLET_SCOPE = 'solana_wallet';
 
 export function parseBhidGrantedScopes(value: unknown): string[] {
   return typeof value === 'string'

@@ -3,11 +3,12 @@ import test from 'node:test';
 import {
   compareHbtAmounts,
   CREATOR_REWARD_RATES,
+  getCreatorRewardRate,
   MINIMUM_WITHDRAWAL_HBT,
   normalizeHbtAmount,
 } from './creator-rewards.ts';
 
-test('all membership reward rates are exact decimal strings', () => {
+test('verification tiers use the configured exact per-view HBT rates', () => {
   assert.deepEqual(CREATOR_REWARD_RATES, {
     BASIC: '0.00001',
     PREMIUM: '0.0001',
@@ -15,6 +16,14 @@ test('all membership reward rates are exact decimal strings', () => {
     PLATINUM: '0.01',
     DIAMOND: '0.1',
   });
+  assert.equal(getCreatorRewardRate('BASIC', 1), '0.00001');
+  assert.equal(getCreatorRewardRate('BASIC', 0), '0.00001');
+  assert.equal(getCreatorRewardRate('premium', 2), '0.0001');
+  assert.equal(getCreatorRewardRate(' Gold ', 3), '0.001');
+  assert.equal(getCreatorRewardRate('DIAMOND', 4), '0.1');
+  assert.equal(getCreatorRewardRate('UNKNOWN', 2), null);
+  assert.equal(getCreatorRewardRate('GOLD', 5), null);
+  assert.equal(getCreatorRewardRate('GOLD', null), null);
 });
 
 test('HBT amounts normalize and compare without floating-point arithmetic', () => {

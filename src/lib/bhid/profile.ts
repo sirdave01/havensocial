@@ -663,21 +663,24 @@ export async function saveBhidProfileSnapshot(
        END,
        solana_wallet_address = CASE
          WHEN $18::boolean THEN EXCLUDED.solana_wallet_address
-         ELSE NULL
+         ELSE bhid_profile_cache.solana_wallet_address
        END,
        solana_wallet_verified = CASE
          WHEN $18::boolean THEN EXCLUDED.solana_wallet_verified
-         ELSE FALSE
+         ELSE bhid_profile_cache.solana_wallet_verified
        END,
        solana_wallet_verified_at = CASE
          WHEN $18::boolean THEN EXCLUDED.solana_wallet_verified_at
-         ELSE NULL
+         ELSE bhid_profile_cache.solana_wallet_verified_at
        END,
        solana_wallet_network = CASE
          WHEN $18::boolean THEN EXCLUDED.solana_wallet_network
-         ELSE NULL
+         ELSE bhid_profile_cache.solana_wallet_network
        END,
-       solana_wallet_scope_granted = $18::boolean,
+       solana_wallet_scope_granted = CASE
+         WHEN $18::boolean THEN TRUE
+         ELSE bhid_profile_cache.solana_wallet_scope_granted
+       END,
        solana_wallet_synced_at = CASE
          WHEN $18::boolean THEN CURRENT_TIMESTAMP
          ELSE bhid_profile_cache.solana_wallet_synced_at

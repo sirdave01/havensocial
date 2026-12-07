@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { NextResponse } from 'next/server';
-import { CREATOR_REWARD_RATES } from '@/lib/creator-rewards';
+import { getCreatorRewardRate } from '@/lib/creator-rewards';
 import { getLinkedUser } from '@/lib/linked-user';
 import { pool } from '../../../../models/db.js';
 
@@ -123,9 +123,9 @@ export async function POST(
       [tweetId],
     );
     const post = postResult.rows[0];
-    if (!post) {
+    if (!post || post.visibility !== 'PUBLIC') {
       await connection.query('ROLLBACK');
-      return jsonError('Post not found.', 404);
+      return jsonError('Post not found or not public.', 404);
     }
 
     await connection.query(
@@ -195,20 +195,21 @@ export async function POST(
 
     const creatorResult = await connection.query<{
       creator_id: string;
-      membership_tier: keyof typeof CREATOR_REWARD_RATES;
+      verification_tier: string;
+      verification_level: number;
     }>(
-      `SELECT creator.users_id::text AS creator_id, profile.membership_tier
+      `SELECT creator.users_id::text AS creator_id,
+              profile.verification_tier,
+              profile.verification_level
        FROM users creator
        JOIN bhid_profile_cache profile
          ON profile.bhid_sub = creator.bhid_sub
        WHERE creator.users_id = $1
          AND creator.app_status = 'ACTIVE'
-         AND profile.membership_claim_status = 'VALID'
-         AND profile.membership_tier IN ('BASIC', 'PREMIUM', 'GOLD', 'PLATINUM', 'DIAMOND')
-         AND (
-           profile.membership_tier = 'BASIC'
-           OR profile.membership_expires_at > CURRENT_TIMESTAMP
-         )`,
+         AND profile.verification_claim_status = 'VALID'
+         AND profile.verification_level BETWEEN 0 AND 4
+         AND UPPER(BTRIM(profile.verification_tier))
+             IN ('BASIC', 'PREMIUM', 'GOLD', 'PLATINUM', 'DIAMOND')`,
       [post.user_id],
     );
 
@@ -216,8 +217,22 @@ export async function POST(
     const configuredAllocation = process.env.CREATOR_REWARDS_ALLOCATION_HBT;
     if (configuredAllocation && !/^(?:0|[1-9]\d{0,28})(?:\.\d{1,9})?$/.test(configuredAllocation)) {
       console.error('CREATOR_REWARDS_ALLOCATION_HBT must be a non-negative decimal with at most 9 decimal places.');
-    } else if (creator && post.visibility === 'PUBLIC') {
-      const rate = CREATOR_REWARD_RATES[creator.membership_tier];
+    } else if (creator) {
+      const rate = getCreatorRewardRate(
+        creator.verification_tier,
+        creator.verification_level,
+      );
+      if (!rate) {
+        await connection.query('COMMIT');
+        return NextResponse.json({
+          ok: true,
+          qualified: true,
+          recorded: true,
+          rewarded: false,
+          reason: 'creator_verification_not_reward_eligible',
+        });
+      }
+
       await connection.query(
         `UPDATE creator_reward_budget
          SET allocated_hbt = GREATEST(allocated_hbt, $1::numeric),
@@ -263,12 +278,13 @@ export async function POST(
              tweet_id,
              viewer_id,
              view_id,
-             creator_membership_tier,
+             creator_verification_tier,
+             creator_verification_level,
              reward_rate_hbt,
              reward_amount_hbt
            )
-           SELECT $1, $2, $3, $4, $5, $6::numeric, $6::numeric
-           WHERE $7::numeric + $6::numeric <= $8::numeric
+           SELECT $1, $2, $3, $4, $5, $6, $7::numeric, $7::numeric
+           WHERE $8::numeric + $7::numeric <= $9::numeric
            ON CONFLICT (tweet_id, viewer_id) DO NOTHING
            RETURNING reward_id`,
           [
@@ -276,7 +292,8 @@ export async function POST(
             tweetId,
             user.users_id,
             view.view_id,
-            creator.membership_tier,
+            creator.verification_tier.trim().toUpperCase(),
+            creator.verification_level,
             rate,
             budget.earned_hbt,
             budget.allocated_hbt,
@@ -309,13 +326,18 @@ export async function POST(
           );
           await connection.query(
             `UPDATE tweet_views
-             SET creator_tier_snapshot = $1,
+             SET creator_verification_tier_snapshot = $1,
+                 creator_verification_level_snapshot = $2,
                  creator_tier_snapshot_at = CURRENT_TIMESTAMP
-             WHERE view_id = $2`,
-            [creator.membership_tier, view.view_id],
+             WHERE view_id = $3`,
+            [
+              creator.verification_tier.trim().toUpperCase(),
+              creator.verification_level,
+              view.view_id,
+            ],
           );
           rewarded = true;
-          rewardTier = creator.membership_tier;
+          rewardTier = creator.verification_tier.trim().toUpperCase();
           rewardAmount = rate;
         }
       }

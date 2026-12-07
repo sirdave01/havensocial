@@ -1,6 +1,9 @@
 # database backup
 backups/
 migrations/
+!src/migrations/
+src/migrations/*
+!src/migrations/20261207_creator_verification_rewards.sql
 
 .private-uploads/
 

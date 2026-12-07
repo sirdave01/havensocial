@@ -188,7 +188,9 @@ export async function GET(request: NextRequest) {
     // Retrieve the profile authorized by the signing-in user.
     callbackStage = 'userinfo';
 
-    const effectiveGrantedScopes = parseBhidGrantedScopes(tokens.scope);
+    const effectiveGrantedScopes = parseBhidGrantedScopes(
+      tokens.scope ?? transaction.scopes?.join(' '),
+    );
     const membershipScopeGranted =
       effectiveGrantedScopes.includes('membership');
     const verificationScopeGranted =
