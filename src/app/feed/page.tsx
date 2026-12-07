@@ -74,7 +74,10 @@ export default async function FeedPage({
   return (
     <main className="feed-page">
       <section className="compose-tweet">
-        <ComposePost avatarUrl={currentProfile?.picture} />
+        <ComposePost
+          avatarUrl={currentProfile?.picture}
+          displayName={currentProfile?.name || currentProfile?.preferredUsername}
+        />
       </section>
 
       {error && (

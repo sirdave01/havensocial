@@ -49,14 +49,14 @@ export default async function CreatorRewardsPage() {
       <header className="creator-rewards-header">
         <p className="creator-rewards-eyebrow">HAVENSOCIAL CREATOR PROGRAM</p>
         <h1>Creator rewards</h1>
-        <p>Earn HBT for qualified views of your public posts and replies.</p>
+        <p>Earn $HBT for qualified views of your public posts and replies.</p>
       </header>
 
       <section className="creator-rewards-balances" aria-label="Reward balances">
         {balances.map((balance) => (
           <article className="creator-rewards-balance" key={balance.label}>
             <p>{balance.label}</p>
-            <strong>{formatHbtAmount(balance.value)} <span>HBT</span></strong>
+            <strong>{formatHbtAmount(balance.value)} <span>$HBT</span></strong>
           </article>
         ))}
       </section>
@@ -65,7 +65,7 @@ export default async function CreatorRewardsPage() {
         <div>
           <h2>Withdraw your rewards</h2>
           <p>
-            Minimum withdrawal: <strong>{MINIMUM_WITHDRAWAL_HBT} HBT</strong>.
+            Minimum withdrawal: <strong>{MINIMUM_WITHDRAWAL_HBT} $HBT</strong>.
             Destination is always your verified primary BHID Solana wallet.
           </p>
           <p>

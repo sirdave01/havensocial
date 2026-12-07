@@ -188,6 +188,7 @@ export default async function TweetPage({
         <ComposePost
           replyTo={String(data.tweet_id)}
           avatarUrl={currentProfile?.picture}
+          displayName={currentProfile?.name || currentProfile?.preferredUsername}
         />
       ) : (
         <p

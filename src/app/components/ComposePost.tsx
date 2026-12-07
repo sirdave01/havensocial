@@ -1037,11 +1037,15 @@ export default function ComposePost({
 
   avatarUrl,
 
+  displayName,
+
 }: {
 
   replyTo?: string;
 
   avatarUrl?: string;
+
+  displayName?: string;
 
 }) {
 
@@ -1072,6 +1076,14 @@ export default function ComposePost({
   const characterCount = Array.from(content).length;
 
   const textareaId = replyTo ? 'reply-content' : 'tweet-content';
+
+  const trimmedDisplayName = displayName?.trim();
+
+  const placeholder = replyTo
+    ? 'Write a reply...'
+    : trimmedDisplayName
+      ? `What's on your mind, ${trimmedDisplayName}?`
+      : "What's on your mind?";
 
   function chooseFiles(event: ChangeEvent<HTMLInputElement>) {
 
@@ -1371,6 +1383,8 @@ export default function ComposePost({
           }}
 
           disabled={busy}
+
+          placeholder={placeholder}
 
           ariaDescribedBy="post-character-count"
 

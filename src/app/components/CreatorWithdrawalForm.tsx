@@ -68,7 +68,8 @@ export default function CreatorWithdrawalForm({
         required
       />
       <p id="withdrawal-available-balance">
-        Available to withdraw: {availableHbt} HBT. No payout address can be entered here.
+        Available to withdraw: {availableHbt} HBT. Enter the withdrawal amount here;
+        payouts go to your verified BHID wallet.
       </p>
       <button
         type="submit"
