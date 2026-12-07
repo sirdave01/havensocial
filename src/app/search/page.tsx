@@ -113,13 +113,14 @@ export default async function SearchPage({
                           tier={profile.membershipTier}
                           claimStatus={profile.membershipClaimStatus}
                           expiresAt={profile.membershipExpiresAt}
+                          verificationLevel={profile.verificationLevel}
+                          verificationTier={profile.verificationTier}
+                          verificationClaimStatus={profile.verificationClaimStatus}
                         />
                       <VerificationBadge
                         level={profile.verificationLevel}
                         tier={profile.verificationTier}
                         claimStatus={profile.verificationClaimStatus}
-                        membershipTier={profile.membershipTier}
-                        membershipClaimStatus={profile.membershipClaimStatus}
                       />
                       </>
                     )}

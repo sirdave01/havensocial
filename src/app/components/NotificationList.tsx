@@ -280,13 +280,14 @@ export default function NotificationList({
                         tier={notification.actorMembershipTier}
                         claimStatus={notification.actorMembershipClaimStatus}
                         expiresAt={notification.actorMembershipExpiresAt}
+                        verificationLevel={notification.actorVerificationLevel}
+                        verificationTier={notification.actorVerificationTier}
+                        verificationClaimStatus={notification.actorVerificationClaimStatus}
                       />
                       <VerificationBadge
                         level={notification.actorVerificationLevel}
                         tier={notification.actorVerificationTier}
                         claimStatus={notification.actorVerificationClaimStatus}
-                        membershipTier={notification.actorMembershipTier}
-                        membershipClaimStatus={notification.actorMembershipClaimStatus}
                       />
                     </Link>
                   ) : (

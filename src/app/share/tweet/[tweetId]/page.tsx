@@ -411,13 +411,14 @@ export default async function SharedTweetPage({
                       tier={author.membershipTier}
                       claimStatus={author.membershipClaimStatus}
                       expiresAt={author.membershipExpiresAt}
+                      verificationLevel={author.verificationLevel}
+                      verificationTier={author.verificationTier}
+                      verificationClaimStatus={author.verificationClaimStatus}
                     />
                   <VerificationBadge
                     level={author.verificationLevel}
                     tier={author.verificationTier}
                     claimStatus={author.verificationClaimStatus}
-                    membershipTier={author.membershipTier}
-                    membershipClaimStatus={author.membershipClaimStatus}
                   />
                   </>
                 )}

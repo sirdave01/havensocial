@@ -84,13 +84,14 @@ export default async function FollowersPage({
                           tier={bhidProfile.membershipTier}
                           claimStatus={bhidProfile.membershipClaimStatus}
                           expiresAt={bhidProfile.membershipExpiresAt}
+                          verificationLevel={bhidProfile.verificationLevel}
+                          verificationTier={bhidProfile.verificationTier}
+                          verificationClaimStatus={bhidProfile.verificationClaimStatus}
                         />
                       <VerificationBadge
                         level={bhidProfile.verificationLevel}
                         tier={bhidProfile.verificationTier}
                         claimStatus={bhidProfile.verificationClaimStatus}
-                        membershipTier={bhidProfile.membershipTier}
-                        membershipClaimStatus={bhidProfile.membershipClaimStatus}
                       />
                       </>
                     )}

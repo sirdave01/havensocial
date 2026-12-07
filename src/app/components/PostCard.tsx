@@ -202,13 +202,14 @@ export default function PostCard({
                       tier={resharedBy.membershipTier}
                       claimStatus={resharedBy.membershipClaimStatus}
                       expiresAt={resharedBy.membershipExpiresAt}
+                      verificationLevel={resharedBy.verificationLevel}
+                      verificationTier={resharedBy.verificationTier}
+                      verificationClaimStatus={resharedBy.verificationClaimStatus}
                     />
                   <VerificationBadge
                     level={resharedBy.verificationLevel}
                     tier={resharedBy.verificationTier}
                     claimStatus={resharedBy.verificationClaimStatus}
-                    membershipTier={resharedBy.membershipTier}
-                    membershipClaimStatus={resharedBy.membershipClaimStatus}
                   />
                   </>
                 )}
@@ -249,13 +250,14 @@ export default function PostCard({
                     tier={replyToAuthor.membershipTier}
                     claimStatus={replyToAuthor.membershipClaimStatus}
                     expiresAt={replyToAuthor.membershipExpiresAt}
+                    verificationLevel={replyToAuthor.verificationLevel}
+                    verificationTier={replyToAuthor.verificationTier}
+                    verificationClaimStatus={replyToAuthor.verificationClaimStatus}
                   />
                 <VerificationBadge
                   level={replyToAuthor.verificationLevel}
                   tier={replyToAuthor.verificationTier}
                   claimStatus={replyToAuthor.verificationClaimStatus}
-                  membershipTier={replyToAuthor.membershipTier}
-                  membershipClaimStatus={replyToAuthor.membershipClaimStatus}
                 />
                 </>
               )}
@@ -293,13 +295,14 @@ export default function PostCard({
                     tier={author.membershipTier}
                     claimStatus={author.membershipClaimStatus}
                     expiresAt={author.membershipExpiresAt}
+                    verificationLevel={author.verificationLevel}
+                    verificationTier={author.verificationTier}
+                    verificationClaimStatus={author.verificationClaimStatus}
                   />
                 <VerificationBadge
                   level={author.verificationLevel}
                   tier={author.verificationTier}
                   claimStatus={author.verificationClaimStatus}
-                  membershipTier={author.membershipTier}
-                  membershipClaimStatus={author.membershipClaimStatus}
                 />
                 </>
               )}

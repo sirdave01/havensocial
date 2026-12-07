@@ -94,6 +94,10 @@
   vertical-align: middle;
 }
 
+.membership-badge-basic {
+  color: var(--text-muted);
+}
+
 .creator-rewards-header {
   margin: 0 0 1.25rem;
 }

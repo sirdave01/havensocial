@@ -4,28 +4,30 @@ type VerificationBadgeProps = {
   level: number | null | undefined;
   tier: string | null | undefined;
   claimStatus: string | null | undefined;
-  membershipTier: string | null | undefined;
-  membershipClaimStatus: string | null | undefined;
 };
+
+export function hasActiveVerification({
+  level,
+  tier,
+  claimStatus,
+}: VerificationBadgeProps) {
+  return (
+    claimStatus === 'VALID' &&
+    typeof level === 'number' &&
+    Number.isInteger(level) &&
+    level >= 1 &&
+    level <= 4 &&
+    typeof tier === 'string' &&
+    tier.trim().length > 0
+  );
+}
 
 export default function VerificationBadge({
   level,
   tier,
   claimStatus,
-  membershipTier,
-  membershipClaimStatus,
 }: VerificationBadgeProps) {
-  if (
-    membershipTier !== 'BASIC' ||
-    membershipClaimStatus !== 'VALID' ||
-    claimStatus !== 'VALID' ||
-    typeof level !== 'number' ||
-    !Number.isInteger(level) ||
-    level < 1 ||
-    level > 4 ||
-    typeof tier !== 'string' ||
-    tier.trim().length === 0
-  ) {
+  if (!hasActiveVerification({ level, tier, claimStatus })) {
     return null;
   }
 
