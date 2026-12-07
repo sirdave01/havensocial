@@ -278,7 +278,7 @@ export async function GET(request: NextRequest) {
       );
     }
 
-    if (!solanaWalletScopeGranted) {
+    if (transaction.expectedSubject && !solanaWalletScopeGranted) {
       await clearCurrentBhidWalletAuthorization(
         user.users_id,
         idTokenClaims.sub,
