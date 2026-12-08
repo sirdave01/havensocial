@@ -14,6 +14,8 @@ const MAX_CONTENT_LENGTH = 25000;
 
 const MAX_MEDIA_PER_POST = 4;
 
+const CHARACTER_COUNT_THRESHOLD = 500;
+
 const MAX_MEDIA_SIZE = 15 * 1024 * 1024;
 
 const S3_UPLOAD_TIMEOUT = 10 * 60 * 1000;
@@ -1076,6 +1078,12 @@ export default function ComposePost({
   const [repliesCloseLocal, setRepliesCloseLocal] = useState('');
 
   const characterCount = Array.from(content).length;
+  const remainingCharacters = MAX_CONTENT_LENGTH - characterCount;
+  const attachmentStatus = files.length === MAX_MEDIA_PER_POST - 1
+    ? '1 attachment remaining'
+    : files.length >= MAX_MEDIA_PER_POST
+      ? 'No attachment slots remaining'
+      : '';
 
   const textareaId = replyTo ? 'reply-content' : 'tweet-content';
 
@@ -1404,52 +1412,71 @@ export default function ComposePost({
 
           <div className="compose-post-input">
             <IdentityAvatar src={avatarUrl} className="profile-avatar-small" />
-            <MentionTextarea
-              id={textareaId}
-              name="content"
-              value={content}
-              onChange={(nextContent) => {
-                setContent(nextContent);
-                setError('');
-                setSuccess('');
-              }}
-              disabled={busy}
-              placeholder={placeholder}
-              ariaDescribedBy="post-character-count"
-              ariaInvalid={Boolean(error)}
-            />
-          </div>
-
-          <label htmlFor={`${textareaId}-media`}>Attach images or videos</label>
-          <input
-            id={`${textareaId}-media`}
-            ref={mediaInput}
-            className="visually-hidden"
-            type="file"
-            accept={[...ACCEPTED_MEDIA_TYPES, ...ACCEPTED_MEDIA_EXTENSIONS].join(',')}
-            multiple
-            disabled={busy || files.length >= MAX_MEDIA_PER_POST}
-            onChange={chooseFiles}
-          />
-
-          <div className="compose-post-attachment-row">
-            <button
-              type="button"
-              className="media-picker-button compose-post-icon-button"
-              onClick={() => mediaInput.current?.click()}
-              disabled={busy || files.length >= MAX_MEDIA_PER_POST}
-              aria-label={files.length ? 'Add more media' : 'Choose images or videos'}
-              aria-describedby={`${textareaId}-media-status`}
-              title={files.length ? 'Add more media' : 'Attach images or videos'}
-            >
-              <ImagePlus aria-hidden="true" size={18} />
-            </button>
-            <p id={`${textareaId}-media-status`} className="media-selection-status" aria-live="polite">
-              {files.length ? `${files.length} file${files.length === 1 ? '' : 's'} selected` : 'No media selected'}
-            </p>
-            <span className="compose-post-attachment-count">
-              {files.length} / {MAX_MEDIA_PER_POST}
-            </span>
+            <div className="compose-post-editor">
+              <MentionTextarea
+                id={textareaId}
+                name="content"
+                value={content}
+                onChange={(nextContent) => {
+                  setContent(nextContent);
+                  setError('');
+                  setSuccess('');
+                }}
+                disabled={busy}
+                placeholder={placeholder}
+                ariaDescribedBy={remainingCharacters <= CHARACTER_COUNT_THRESHOLD
+                  ? 'post-character-count'
+                  : undefined}
+                ariaInvalid={Boolean(error)}
+              />
+              <input
+                id={`${textareaId}-media`}
+                ref={mediaInput}
+                className="visually-hidden"
+                type="file"
+                accept={[...ACCEPTED_MEDIA_TYPES, ...ACCEPTED_MEDIA_EXTENSIONS].join(',')}
+                multiple
+                disabled={busy || files.length >= MAX_MEDIA_PER_POST}
+                onChange={chooseFiles}
+                aria-label="Attach images or videos"
+              />
+              <div className="compose-post-composer-toolbar">
+                <button
+                  type="button"
+                  className="media-picker-button compose-post-icon-button"
+                  onClick={() => mediaInput.current?.click()}
+                  disabled={busy || files.length >= MAX_MEDIA_PER_POST}
+                  aria-label={files.length ? 'Add more media' : 'Choose images or videos'}
+                  aria-describedby={`${textareaId}-media-status`}
+                  title={files.length ? 'Add more media' : 'Attach images or videos'}
+                >
+                  <ImagePlus aria-hidden="true" size={18} />
+                </button>
+                <span className="compose-post-attachment-count" aria-live="polite">
+                  {files.length} / {MAX_MEDIA_PER_POST}
+                </span>
+                <span
+                  id={`${textareaId}-media-status`}
+                  className="compose-post-attachment-status"
+                  aria-live="polite"
+                >
+                  {attachmentStatus}
+                </span>
+                {remainingCharacters <= CHARACTER_COUNT_THRESHOLD && (
+                  <span
+                    id="post-character-count"
+                    className="compose-post-character-count"
+                    aria-live="polite"
+                  >
+                    {remainingCharacters > 0
+                      ? `${remainingCharacters.toLocaleString()} characters remaining`
+                      : remainingCharacters === 0
+                        ? 'Character limit reached'
+                        : `${Math.abs(remainingCharacters).toLocaleString()} characters over limit`}
+                  </span>
+                )}
+              </div>
+            </div>
           </div>
 
           {files.length > 0 && (
@@ -1469,10 +1496,6 @@ export default function ComposePost({
               ))}
             </ul>
           )}
-
-          <p id="post-character-count" className="compose-post-character-count" aria-live="polite">
-            {characterCount.toLocaleString()} / {MAX_CONTENT_LENGTH.toLocaleString()}
-          </p>
 
           {replyTo ? (
             <button

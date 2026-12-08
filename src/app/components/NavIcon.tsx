@@ -4,6 +4,7 @@ import {
   LogOut,
   MessageCircle,
   Search,
+  Send,
   UserRound,
   Users,
 } from 'lucide-react';
@@ -11,6 +12,7 @@ import {
 export type NavIconName =
   | 'home'
   | 'search'
+  | 'new-message'
   | 'profile'
   | 'notifications'
   | 'messages'
@@ -20,6 +22,7 @@ export type NavIconName =
 const icons = {
   home: Home,
   search: Search,
+  'new-message': Send,
   profile: UserRound,
   notifications: Bell,
   messages: MessageCircle,

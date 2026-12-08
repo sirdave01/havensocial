@@ -31,14 +31,21 @@ export default function VerificationBadge({
     return null;
   }
 
-  const label = `BHID verified, level ${level} (${tier})`;
+  const normalizedTier = tier?.trim().toUpperCase() ?? '';
+  const tierClass = {
+    BASIC: 'verification-badge-basic',
+    PREMIUM: 'verification-badge-premium',
+    GOLD: 'verification-badge-gold',
+    PLATINUM: 'verification-badge-platinum',
+    DIAMOND: 'verification-badge-diamond',
+  }[normalizedTier] ?? 'verification-badge-default';
+  const label = `BHID verified, ${tier?.trim()}`;
 
   return (
     <span
-      className="verification-badge"
+      className={`verification-badge ${tierClass}`}
       role="img"
       aria-label={label}
-      title={label}
     >
       <BadgeCheck aria-hidden="true" size={16} />
     </span>
