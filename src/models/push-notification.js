@@ -61,6 +61,9 @@ function buildNotification(
     body = `${name} mentioned you.`;
   } else if (normalizedType === 'new_post') {
     body = `${name} published a new post.`;
+  } else if (normalizedType === 'message_reminder') {
+    // Never put private message contents in push payloads.
+    body = `You have unread messages from ${name}.`;
   } else if (normalizedType === 'message') {
     // Never put private message contents in push payloads.
     body = `${name} sent you a message.`;
@@ -70,7 +73,10 @@ function buildNotification(
 
   let url = '/notifications';
 
-  if (normalizedType === 'message' && conversationId != null) {
+  if (
+    (normalizedType === 'message' || normalizedType === 'message_reminder') &&
+    conversationId != null
+  ) {
     url = `/messages/${encodeURIComponent(String(conversationId))}`;
   } else if (normalizedType === 'follow' && actorSub) {
     url = `/profile/${encodeURIComponent(actorSub)}`;
@@ -83,7 +89,11 @@ function buildNotification(
     body,
     icon: '/images/havensocial_logo.webp',
     badge: '/images/havensocial_logo.webp',
-    tag: `havensocial-notification-${notificationId}`,
+    tag:
+      (normalizedType === 'message' || normalizedType === 'message_reminder') &&
+      conversationId != null
+        ? `havensocial-message-${conversationId}`
+        : `havensocial-notification-${notificationId}`,
     badgeCount:
       Number.isInteger(badgeCount) && badgeCount >= 0
         ? badgeCount

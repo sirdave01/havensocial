@@ -1,4 +1,4 @@
-import { db } from './db.js';
+import { db, pool } from './db.js';
 import { sendUserPushNotification } from './push-notification.js';
 
 /**
@@ -171,7 +171,7 @@ const createMessageNotification = async (
           AND read_state.user_id = recipient.users_id
          WHERE previous.user_id = recipient.users_id
            AND previous.actor_id = actor.users_id
-           AND previous.type = 'message'
+           AND previous.type IN ('message', 'message_reminder')
            AND previous.conversation_id = $3
            AND previous.message_id < $4
            AND previous_message.sender_id = actor.users_id
@@ -193,6 +193,165 @@ const createMessageNotification = async (
   );
 
   return result.rows[0] ?? null;
+};
+
+/**
+ * Create reminders for message notifications that have remained unread for
+ * two hours. The scheduler calls this every five minutes.
+ *
+ * @param {number} [limit]
+ * @returns {Promise<Array<Record<string, unknown>>>}
+ */
+const createDueMessageReminders = async (limit = 100) => {
+  const safeLimit = Number.isInteger(limit)
+    ? Math.min(Math.max(limit, 1), 500)
+    : 100;
+  const client = await pool.connect();
+
+  try {
+    await client.query('BEGIN');
+
+    const candidates = await client.query(
+      `SELECT
+         n.notifications_id::text AS notification_id,
+         n.user_id::text AS user_id,
+         n.actor_id::text AS actor_id,
+         n.conversation_id::text AS conversation_id,
+         n.message_id::text AS message_id
+       FROM notifications n
+       JOIN messages notified_message
+         ON notified_message.message_id = n.message_id
+        AND notified_message.conversation_id = n.conversation_id
+        AND notified_message.sender_id = n.actor_id
+       JOIN conversation_participants recipient_state
+         ON recipient_state.conversation_id = n.conversation_id
+        AND recipient_state.user_id = n.user_id
+        AND recipient_state.is_archived = FALSE
+        AND recipient_state.is_muted = FALSE
+       JOIN users recipient
+         ON recipient.users_id = n.user_id
+        AND recipient.app_status = 'ACTIVE'
+       JOIN users actor
+         ON actor.users_id = n.actor_id
+        AND actor.app_status = 'ACTIVE'
+       LEFT JOIN message_receipts notified_receipt
+         ON notified_receipt.message_id = notified_message.message_id
+        AND notified_receipt.user_id = n.user_id
+       WHERE n.type IN ('message', 'message_reminder')
+         AND n.message_id IS NOT NULL
+         AND n.actor_id IS NOT NULL
+         AND n.created_at <= CURRENT_TIMESTAMP - INTERVAL '2 hours'
+         AND notified_message.is_deleted = FALSE
+         AND (
+           (notified_receipt.message_id IS NOT NULL AND notified_receipt.read_at IS NULL)
+           OR (
+             notified_receipt.message_id IS NULL
+             AND notified_message.created_at >
+               COALESCE(recipient_state.last_read_at, recipient_state.joined_at)
+           )
+         )
+         AND NOT EXISTS (
+           SELECT 1
+           FROM notifications newer
+           WHERE newer.user_id = n.user_id
+             AND newer.actor_id = n.actor_id
+             AND newer.conversation_id = n.conversation_id
+             AND newer.type IN ('message', 'message_reminder')
+             AND (
+               newer.created_at > n.created_at
+               OR (
+                 newer.created_at = n.created_at
+                 AND newer.notifications_id > n.notifications_id
+               )
+             )
+         )
+       ORDER BY n.created_at ASC, n.notifications_id ASC
+       LIMIT $1`,
+      [safeLimit],
+    );
+
+    const reminders = [];
+    for (const candidate of candidates.rows) {
+      await client.query(
+        `SELECT pg_advisory_xact_lock(
+           hashtextextended(CONCAT_WS(':', $1::text, $2::text, $3::text), 0)
+         )`,
+        [candidate.user_id, candidate.actor_id, candidate.conversation_id],
+      );
+
+      const stillDue = await client.query(
+        `SELECT n.notifications_id
+         FROM notifications n
+         JOIN messages notified_message
+           ON notified_message.message_id = n.message_id
+          AND notified_message.conversation_id = n.conversation_id
+          AND notified_message.sender_id = n.actor_id
+         JOIN conversation_participants recipient_state
+           ON recipient_state.conversation_id = n.conversation_id
+          AND recipient_state.user_id = n.user_id
+          AND recipient_state.is_archived = FALSE
+          AND recipient_state.is_muted = FALSE
+         JOIN users recipient
+           ON recipient.users_id = n.user_id
+          AND recipient.app_status = 'ACTIVE'
+         JOIN users actor
+           ON actor.users_id = n.actor_id
+          AND actor.app_status = 'ACTIVE'
+         LEFT JOIN message_receipts notified_receipt
+           ON notified_receipt.message_id = notified_message.message_id
+          AND notified_receipt.user_id = n.user_id
+         WHERE n.notifications_id = $1
+           AND n.created_at <= CURRENT_TIMESTAMP - INTERVAL '2 hours'
+           AND notified_message.is_deleted = FALSE
+           AND (
+             (notified_receipt.message_id IS NOT NULL AND notified_receipt.read_at IS NULL)
+             OR (
+               notified_receipt.message_id IS NULL
+               AND notified_message.created_at >
+                 COALESCE(recipient_state.last_read_at, recipient_state.joined_at)
+             )
+           )
+           AND NOT EXISTS (
+             SELECT 1
+             FROM notifications newer
+             WHERE newer.user_id = n.user_id
+               AND newer.actor_id = n.actor_id
+               AND newer.conversation_id = n.conversation_id
+               AND newer.type IN ('message', 'message_reminder')
+               AND (
+                 newer.created_at > n.created_at
+                 OR (
+                   newer.created_at = n.created_at
+                   AND newer.notifications_id > n.notifications_id
+                 )
+               )
+           )
+         FOR UPDATE OF n`,
+        [candidate.notification_id],
+      );
+      if (!stillDue.rows[0]) continue;
+
+      const inserted = await client.query(
+        `INSERT INTO notifications (
+           user_id, actor_id, type, conversation_id, message_id
+         )
+         SELECT user_id, actor_id, 'message_reminder', conversation_id, message_id
+         FROM notifications
+         WHERE notifications_id = $1
+         RETURNING *`,
+        [candidate.notification_id],
+      );
+      if (inserted.rows[0]) reminders.push(inserted.rows[0]);
+    }
+
+    await client.query('COMMIT');
+    return reminders;
+  } catch (error) {
+    try { await client.query('ROLLBACK'); } catch { /* preserve original error */ }
+    throw error;
+  } finally {
+    client.release();
+  }
 };
 
 /**
@@ -299,6 +458,7 @@ const markAllAsRead = async (userId) => {
 export {
   createNotification,
   createMessageNotification,
+  createDueMessageReminders,
   createFollowedPostNotifications,
   dispatchNotificationPush,
   getNotifications,

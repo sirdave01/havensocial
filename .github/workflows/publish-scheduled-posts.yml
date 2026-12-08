@@ -69,11 +69,13 @@ jobs:
           DUE_COUNT="$(jq -r '.dueCountBefore // 0' /tmp/havensocial-cron-response.txt)"
           REMAINING_COUNT="$(jq -r '.remainingDueCount // 0' /tmp/havensocial-cron-response.txt)"
           OLDEST_DELAY="$(jq -r '.oldestDueDelayMinutes // 0' /tmp/havensocial-cron-response.txt)"
+          MESSAGE_REMINDERS_CREATED="$(jq -r '.messageRemindersCreated // 0' /tmp/havensocial-cron-response.txt)"
 
           echo "Due before run: $DUE_COUNT"
           echo "Published by this run: $PUBLISHED_COUNT"
           echo "Due posts remaining: $REMAINING_COUNT"
           echo "Oldest due-post delay at endpoint check (minutes): $OLDEST_DELAY"
+          echo "Unread message reminders sent: $MESSAGE_REMINDERS_CREATED"
 
           if [ "$REMAINING_COUNT" -gt 0 ]; then
             echo "Some due posts remain; a later run should process them."

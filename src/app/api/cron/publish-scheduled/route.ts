@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server';
 
 import { pool } from '@/models/db.js';
 import {
+  createDueMessageReminders,
   createFollowedPostNotifications,
   dispatchNotificationPush,
 } from '@/models/notification.js';
@@ -148,6 +149,7 @@ async function publishDuePosts(request: Request) {
   }
 
   // Deliver push only after the publishing transaction commits.
+  const messageReminders = await createDueMessageReminders();
   const pushDispatches = [
     dispatchMentionNotifications(mentionNotifications),
     ...followedPostNotifications.map((notification) =>
@@ -156,6 +158,15 @@ async function publishDuePosts(request: Request) {
         String(notification.actor_id),
         'new_post',
         String(notification.tweet_id),
+      ),
+    ),
+    ...messageReminders.map((notification) =>
+      dispatchNotificationPush(
+        notification,
+        String(notification.actor_id),
+        'message_reminder',
+        null,
+        String(notification.conversation_id),
       ),
     ),
   ];
@@ -184,6 +195,7 @@ async function publishDuePosts(request: Request) {
     remainingDueCount,
     mentionNotificationsCreated: mentionNotifications.length,
     followedPostNotificationsCreated: followedPostNotifications.length,
+    messageRemindersCreated: messageReminders.length,
   });
 }
 

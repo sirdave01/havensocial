@@ -1522,6 +1522,16 @@ ADD COLUMN IF NOT EXISTS creator_tier_snapshot VARCHAR(30);
 ALTER TABLE tweet_views
 ADD COLUMN IF NOT EXISTS creator_tier_snapshot_at TIMESTAMPTZ;
 
+ALTER TABLE notifications
+    ADD COLUMN IF NOT EXISTS conversation_id BIGINT
+        REFERENCES conversations(conversation_id) ON DELETE CASCADE,
+    ADD COLUMN IF NOT EXISTS message_id BIGINT
+        REFERENCES messages(message_id) ON DELETE CASCADE;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_unique_message_notification
+ON notifications (user_id, message_id)
+WHERE type = 'message' AND message_id IS NOT NULL;
+
 COMMIT;
 
 -- ============================================================

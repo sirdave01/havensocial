@@ -43,6 +43,8 @@ function notificationMessage(type: string) {
       return 'published a new post.';
     case 'message':
       return 'sent you a message.';
+    case 'message_reminder':
+      return 'reminded you about unread messages.';
     default:
       return 'sent you a notification.';
   }
@@ -298,7 +300,7 @@ export default function NotificationList({
                   {new Date(notification.createdAt).toLocaleString()}
                 </time>
 
-                {notification.type.toLowerCase() === 'message' &&
+                {['message', 'message_reminder'].includes(notification.type.toLowerCase()) &&
                 notification.conversationId ? (
                   <p>
                     <Link

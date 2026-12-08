@@ -59,7 +59,7 @@ async function markDirectMessagesRead(client, conversationId, userId, readThroug
     `UPDATE notifications
      SET read = TRUE
      WHERE user_id = $1
-       AND type = 'message'
+      AND type IN ('message', 'message_reminder')
        AND conversation_id = $2
        AND message_id <= $3::bigint
        AND read = FALSE`,
@@ -1761,7 +1761,15 @@ export async function markDirectConversationRead(conversationId, userId, readThr
     await client.query('BEGIN');
 
     const membership = await client.query(
-      `SELECT cp.user_id
+      `SELECT
+         cp.user_id,
+         (
+           SELECT other.user_id
+           FROM conversation_participants other
+           WHERE other.conversation_id = c.conversation_id
+             AND other.user_id <> cp.user_id
+           LIMIT 1
+         )::text AS other_user_id
        FROM conversations c
        JOIN conversation_participants cp
          ON cp.conversation_id = c.conversation_id
@@ -1778,6 +1786,13 @@ export async function markDirectConversationRead(conversationId, userId, readThr
       await client.query('ROLLBACK');
       return false;
     }
+
+    await client.query(
+      `SELECT pg_advisory_xact_lock(
+         hashtextextended(CONCAT_WS(':', $1::text, $2::text, $3::text), 0)
+       )`,
+      [safeUserId, membership.rows[0].other_user_id, safeConversationId],
+    );
 
     if (safeReadThrough) {
       const target = await client.query(
