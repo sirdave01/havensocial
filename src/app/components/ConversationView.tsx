@@ -656,8 +656,6 @@ export default function ConversationView({
   const liveLocationWatchIdRef = useRef<number | null>(null);
   const isNearBottom = useRef(true);
   const lastReadSubmittedRef = useRef<string | null>(null);
-  const readDebounceRef = useRef<number | null>(null);
-  const visibleIncomingMessageIdsRef = useRef<Set<string>>(new Set());
 
   const markAsRead = useCallback(async (readThroughMessageId: string | null) => {
     if (!readThroughMessageId) return false;
@@ -1103,63 +1101,20 @@ export default function ConversationView({
     };
   }, [refreshMessages]);
 
-  // A message is marked read only after an incoming bubble is substantially
-  // visible inside the conversation panel for a short dwell period. The API
-  // advances the read position only through that visible message ID.
+  // Opening a conversation marks incoming messages through the latest one
+  // loaded as read; no reply or bubble-visibility threshold is required.
   useEffect(() => {
-    const container = messagesContainerRef.current;
-    if (!container || !participant.can_send || typeof IntersectionObserver === 'undefined') return;
+    if (document.visibilityState === 'hidden') return;
 
-    visibleIncomingMessageIdsRef.current.clear();
-    const observer = new IntersectionObserver((entries) => {
-      for (const entry of entries) {
-        const messageId = (entry.target as HTMLElement).dataset.messageId;
-        if (!messageId) continue;
-        const message = messages.find((item) => item.message_id === messageId);
-        if (!message || String(message.sender_id) === String(viewerId) || message.is_deleted) continue;
-        if (entry.isIntersecting && entry.intersectionRatio >= 0.6) {
-          visibleIncomingMessageIdsRef.current.add(messageId);
-        } else {
-          visibleIncomingMessageIdsRef.current.delete(messageId);
-        }
-      }
+    const latestIncoming = messages.reduce<MessageItem | null>((latest, message) => {
+      if (message.is_deleted || String(message.sender_id) === String(viewerId)) return latest;
+      return !latest || compareMessageIds(message.message_id, latest.message_id) > 0
+        ? message
+        : latest;
+    }, null);
 
-      const visibleIds = [...visibleIncomingMessageIdsRef.current];
-      const highestVisibleIncomingId = visibleIds.reduce<string | null>((highest, messageId) => (
-        !highest || compareMessageIds(messageId, highest) > 0 ? messageId : highest
-      ), null);
-
-      if (!highestVisibleIncomingId) {
-        if (readDebounceRef.current !== null) {
-          window.clearTimeout(readDebounceRef.current);
-          readDebounceRef.current = null;
-        }
-        return;
-      }
-      const previous = lastReadSubmittedRef.current;
-      if (previous && compareMessageIds(highestVisibleIncomingId, previous) <= 0) return;
-      if (readDebounceRef.current !== null) window.clearTimeout(readDebounceRef.current);
-      readDebounceRef.current = window.setTimeout(() => {
-        readDebounceRef.current = null;
-        if (visibleIncomingMessageIdsRef.current.has(highestVisibleIncomingId)) {
-          void markAsRead(highestVisibleIncomingId);
-        }
-      }, 700);
-    }, {
-      root: container,
-      threshold: [0, 0.6, 0.8, 1],
-    });
-
-    container.querySelectorAll<HTMLElement>('[data-message-id]').forEach((element) => observer.observe(element));
-    return () => {
-      observer.disconnect();
-      visibleIncomingMessageIdsRef.current.clear();
-      if (readDebounceRef.current !== null) {
-        window.clearTimeout(readDebounceRef.current);
-        readDebounceRef.current = null;
-      }
-    };
-  }, [messages, markAsRead, participant.can_send, viewerId]);
+    if (latestIncoming) void markAsRead(latestIncoming.message_id);
+  }, [messages, markAsRead, viewerId]);
 
   useEffect(() => {
     if (!pendingJumpMessageId) return;
