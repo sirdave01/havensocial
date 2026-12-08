@@ -15,7 +15,7 @@ import ThemeToggle from './ThemeToggle';
 
 const navigation: { href: string; label: string; icon: NavIconName }[] = [
   { href: '/feed', label: 'Home', icon: 'home' },
-  { href: '/messages?compose=1', label: 'New message', icon: 'new-message' },
+  { href: '/search', label: 'Search', icon: 'search' },
   { href: '/profile', label: 'Profile', icon: 'profile' },
   { href: '/messages', label: 'Messages', icon: 'messages' },
   { href: '/notifications', label: 'Notifications', icon: 'notifications' },

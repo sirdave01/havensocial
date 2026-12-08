@@ -1,9 +1,11 @@
 import Link from 'next/link';
+import { Search } from 'lucide-react';
 
 import { getBhidProfiles } from '@/lib/bhid/profile';
 import { requireLinkedUser } from '@/lib/linked-user';
 import { db } from '../../models/db.js';
 import IdentityAvatar from '../components/IdentityAvatar';
+import MembershipBadge from '../components/MembershipBadge';
 import VerificationBadge from '../components/VerificationBadge';
 
 const MIN_SEARCH_LENGTH = 2;
@@ -67,7 +69,14 @@ export default async function SearchPage({
           maxLength={MAX_QUERY_LENGTH}
           placeholder="Enter a name, username or BHID…"
         />
-        <button type="submit" className="search-submit-button">Search</button>
+        <button
+          type="submit"
+          className="search-submit-button"
+          aria-label="Search"
+          title="Search"
+        >
+          <Search aria-hidden="true" size={18} />
+        </button>
       </form>
 
       {query.length > 0 && query.length < MIN_SEARCH_LENGTH && (
@@ -107,11 +116,21 @@ export default async function SearchPage({
                   <span className="identity-name-row">
                     <strong>{profile?.name || 'HavenSocial user'}</strong>
                     {profile && (
-                      <VerificationBadge
-                        level={profile.verificationLevel}
-                        tier={profile.verificationTier}
-                        claimStatus={profile.verificationClaimStatus}
-                      />
+                      <>
+                        <MembershipBadge
+                          tier={profile.membershipTier}
+                          claimStatus={profile.membershipClaimStatus}
+                          expiresAt={profile.membershipExpiresAt}
+                          verificationLevel={profile.verificationLevel}
+                          verificationTier={profile.verificationTier}
+                          verificationClaimStatus={profile.verificationClaimStatus}
+                        />
+                        <VerificationBadge
+                          level={profile.verificationLevel}
+                          tier={profile.verificationTier}
+                          claimStatus={profile.verificationClaimStatus}
+                        />
+                      </>
                     )}
                   </span>
                   <span>

@@ -17,7 +17,6 @@ export const runtime = 'nodejs';
 type SearchParams = Promise<{
   q?: string | string[];
   error?: string | string[];
-  compose?: string | string[];
 }>;
 
 type Recipient = {
@@ -78,7 +77,6 @@ export default async function MessagesPage({
   const params = await searchParams;
   const query = String(firstParam(params.q) ?? '').trim().slice(0, 80);
   const errorCode = firstParam(params.error) ?? '';
-  const isComposing = firstParam(params.compose) === '1';
 
   const [conversations, recipients] = await Promise.all([
     getDirectConversationInbox(user.users_id, 50) as Promise<InboxConversation[]>,
@@ -131,7 +129,6 @@ export default async function MessagesPage({
               aria-label="Find people to message"
               minLength={2}
               maxLength={80}
-              autoFocus={isComposing}
               style={{
                 flex: 1,
                 minWidth: 0,
