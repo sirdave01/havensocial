@@ -35,8 +35,8 @@ export default async function DirectConversationPage({
 
   if (!data) notFound();
 
-  // Fetching records delivery. The client records reads only after the
-  // recipient's message bubbles have actually been visible.
+  // The client marks visible conversations read after opening; avoid side
+  // effects here because Next.js may prefetch this route.
   return (
     <main className="feed-page">
       <ConversationView

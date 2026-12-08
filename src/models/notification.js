@@ -120,7 +120,8 @@ const createNotification = async (
 
 /**
  * Insert a message notification using the caller's message transaction.
- * Active recipients receive one reminder per sender/conversation until they reply.
+ * Recipients receive one notification per sender/conversation while a prior
+ * notified message from that sender remains unread.
  *
  * @param {import('pg').PoolClient} client
  * @param {number|string} recipientId
@@ -137,8 +138,8 @@ const createMessageNotification = async (
 ) => {
   if (String(recipientId) === String(actorId)) return null;
 
-  // Serialize this sender/recipient/conversation pair so simultaneous messages
-  // cannot create multiple active-user reminders before either transaction commits.
+  // Serialize this sender/recipient/conversation pair to prevent duplicate
+  // notifications while concurrent messages are being committed.
   await client.query(
     `SELECT pg_advisory_xact_lock(
        hashtextextended(CONCAT_WS(':', $1::text, $2::text, $3::text), 0)
@@ -147,45 +148,42 @@ const createMessageNotification = async (
   );
 
   const result = await client.query(
-    `WITH recipient_presence AS (
-       SELECT EXISTS (
-         SELECT 1
-         FROM message_user_presence
-         WHERE user_id = $1
-           AND last_seen_at >= CURRENT_TIMESTAMP - INTERVAL '75 seconds'
-       ) AS is_active
-     )
-     INSERT INTO notifications (
+    `INSERT INTO notifications (
        user_id, actor_id, type, conversation_id, message_id
      )
      SELECT recipient.users_id, actor.users_id, 'message', $3, $4
      FROM users recipient
      JOIN users actor ON actor.users_id = $2
-     CROSS JOIN recipient_presence
      WHERE recipient.users_id = $1
        AND recipient.app_status = 'ACTIVE'
        AND actor.app_status = 'ACTIVE'
        AND recipient.users_id <> actor.users_id
-       AND (
-         NOT recipient_presence.is_active
-         OR NOT EXISTS (
-           SELECT 1
-           FROM notifications previous
-           WHERE previous.user_id = recipient.users_id
-             AND previous.actor_id = actor.users_id
-             AND previous.type = 'message'
-             AND previous.conversation_id = $3
-             AND previous.message_id IS NOT NULL
-             AND previous.message_id < $4
-             AND NOT EXISTS (
-               SELECT 1
-               FROM messages response
-               WHERE response.conversation_id = $3
-                 AND response.sender_id = recipient.users_id
-                 AND response.message_id > previous.message_id
-                 AND response.is_deleted = FALSE
+       AND NOT EXISTS (
+         SELECT 1
+         FROM notifications previous
+         JOIN messages previous_message
+           ON previous_message.message_id = previous.message_id
+         LEFT JOIN message_receipts previous_receipt
+           ON previous_receipt.message_id = previous_message.message_id
+          AND previous_receipt.user_id = recipient.users_id
+         LEFT JOIN conversation_participants read_state
+           ON read_state.conversation_id = previous.conversation_id
+          AND read_state.user_id = recipient.users_id
+         WHERE previous.user_id = recipient.users_id
+           AND previous.actor_id = actor.users_id
+           AND previous.type = 'message'
+           AND previous.conversation_id = $3
+           AND previous.message_id < $4
+           AND previous_message.sender_id = actor.users_id
+           AND previous_message.is_deleted = FALSE
+           AND (
+             (previous_receipt.message_id IS NOT NULL AND previous_receipt.read_at IS NULL)
+             OR (
+               previous_receipt.message_id IS NULL
+               AND previous_message.created_at >
+                 COALESCE(read_state.last_read_at, read_state.joined_at)
              )
-         )
+           )
        )
      ON CONFLICT (user_id, message_id)
        WHERE type = 'message' AND message_id IS NOT NULL

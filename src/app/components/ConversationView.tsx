@@ -1311,6 +1311,7 @@ export default function ConversationView({
           autoGainControl: true,
         },
       });
+      recordingStreamRef.current = stream;
 
       const preferredMimeTypes = [
         'audio/webm;codecs=opus',
@@ -1333,7 +1334,6 @@ export default function ConversationView({
         throw new Error('Your browser selected an unsupported voice-note format.');
       }
 
-      recordingStreamRef.current = stream;
       recorderRef.current = recorder;
       recordingChunksRef.current = [];
       keepRecordingRef.current = true;
@@ -1446,13 +1446,18 @@ export default function ConversationView({
 
   useEffect(() => {
     if (!isRecording || !participant.can_send) return;
+    if (isRecordingPaused) {
+      void queueActivityState(null);
+      return;
+    }
+
     const refreshRecordingActivity = () => {
       void queueActivityState('RECORDING');
     };
     refreshRecordingActivity();
     const intervalId = window.setInterval(refreshRecordingActivity, 3_500);
     return () => window.clearInterval(intervalId);
-  }, [isRecording, participant.can_send, queueActivityState]);
+  }, [isRecording, isRecordingPaused, participant.can_send, queueActivityState]);
 
   function formatRecordingTime(seconds: number) {
     const minutes = Math.floor(seconds / 60).toString().padStart(2, '0');

@@ -28,6 +28,44 @@ function normalizeId(value) {
 
 }
 
+async function markDirectMessagesRead(client, conversationId, userId, readThroughMessageId) {
+  await client.query(
+    `INSERT INTO message_receipts (message_id, user_id)
+     SELECT m.message_id, $2
+     FROM messages m
+     WHERE m.conversation_id = $1
+       AND m.sender_id <> $2
+       AND m.message_id <= $3::bigint
+       AND m.is_deleted = FALSE
+     ON CONFLICT (message_id, user_id) DO NOTHING`,
+    [conversationId, userId, readThroughMessageId],
+  );
+
+  await client.query(
+    `UPDATE message_receipts r
+     SET delivered_at = COALESCE(r.delivered_at, statement_timestamp()),
+         read_at = COALESCE(r.read_at, statement_timestamp())
+     FROM messages m
+     WHERE r.message_id = m.message_id
+       AND r.user_id = $2
+       AND m.conversation_id = $1
+       AND m.sender_id <> $2
+       AND m.message_id <= $3::bigint
+       AND m.is_deleted = FALSE`,
+    [conversationId, userId, readThroughMessageId],
+  );
+
+  await client.query(
+    `UPDATE notifications
+     SET read = TRUE
+     WHERE user_id = $1
+       AND type = 'message'
+       AND conversation_id = $2
+       AND message_id <= $3::bigint
+       AND read = FALSE`,
+    [userId, conversationId, readThroughMessageId],
+  );
+}
 
 
 const MAX_MESSAGE_ATTACHMENTS = 4;
@@ -274,10 +312,19 @@ export async function getDirectConversationInbox(userId, limit = 50) {
      LEFT JOIN LATERAL (
        SELECT COUNT(*) AS unread_count
        FROM messages m
+       LEFT JOIN message_receipts receipt
+         ON receipt.message_id = m.message_id
+        AND receipt.user_id = mine.user_id
        WHERE m.conversation_id = c.conversation_id
          AND m.sender_id <> mine.user_id
          AND m.is_deleted = FALSE
-         AND m.created_at > COALESCE(mine.last_read_at, mine.joined_at)
+         AND (
+           (receipt.message_id IS NOT NULL AND receipt.read_at IS NULL)
+           OR (
+             receipt.message_id IS NULL
+             AND m.created_at > COALESCE(mine.last_read_at, mine.joined_at)
+           )
+         )
      ) unread ON TRUE
      WHERE mine.user_id = $1
        AND mine.is_archived = FALSE
@@ -1043,6 +1090,7 @@ export async function createDirectMessageLocation(
        ON CONFLICT (message_id, user_id) DO NOTHING`,
       [messageId, recipientId],
     );
+    await markDirectMessagesRead(client, safeConversationId, senderId, messageId);
 
     const locationResult = await client.query(
       `INSERT INTO message_locations (
@@ -1334,14 +1382,15 @@ export async function sendDirectMessage(conversationId, senderId, rawContent, ra
     const messageId = inserted.rows[0].message_id;
 
     // Create the recipient's pending receipt atomically with the new message.
-    // Delivery and read timestamps are set only when the recipient actually
-    // fetches and views the message.
+    // The recipient's receipt starts pending and is updated as they receive
+    // and read the conversation.
     await client.query(
       `INSERT INTO message_receipts (message_id, user_id)
        VALUES ($1, $2)
        ON CONFLICT (message_id, user_id) DO NOTHING`,
       [messageId, recipientId],
     );
+    await markDirectMessagesRead(client, safeConversationId, senderId, messageId);
 
     const savedMedia = [];
 
@@ -1745,32 +1794,11 @@ export async function markDirectConversationRead(conversationId, userId, readThr
         return false;
       }
 
-      // Backfill only missing recipient receipt rows through the message the
-      // reader has actually reached. Do not invent historical timestamps.
-      await client.query(
-        `INSERT INTO message_receipts (message_id, user_id)
-         SELECT m.message_id, $2
-         FROM messages m
-         WHERE m.conversation_id = $1
-           AND m.sender_id <> $2
-           AND m.message_id <= $3::bigint
-           AND m.is_deleted = FALSE
-         ON CONFLICT (message_id, user_id) DO NOTHING`,
-        [safeConversationId, safeUserId, safeReadThrough],
-      );
-
-      await client.query(
-        `UPDATE message_receipts r
-         SET delivered_at = COALESCE(r.delivered_at, statement_timestamp()),
-             read_at = COALESCE(r.read_at, statement_timestamp())
-         FROM messages m
-         WHERE r.message_id = m.message_id
-           AND r.user_id = $2
-           AND m.conversation_id = $1
-           AND m.sender_id <> $2
-           AND m.message_id <= $3::bigint
-           AND m.is_deleted = FALSE`,
-        [safeConversationId, safeUserId, safeReadThrough],
+      await markDirectMessagesRead(
+        client,
+        safeConversationId,
+        safeUserId,
+        safeReadThrough,
       );
 
       await client.query(
@@ -1817,10 +1845,19 @@ export async function getUnreadMessageCount(userId) {
      JOIN conversations c
        ON c.conversation_id = m.conversation_id
       AND c.conversation_type = 'DIRECT'
+     LEFT JOIN message_receipts receipt
+       ON receipt.message_id = m.message_id
+      AND receipt.user_id = cp.user_id
      WHERE m.sender_id <> $1
        AND m.is_deleted = FALSE
        AND cp.is_archived = FALSE
-       AND m.created_at > COALESCE(cp.last_read_at, cp.joined_at)`,
+       AND (
+         (receipt.message_id IS NOT NULL AND receipt.read_at IS NULL)
+         OR (
+           receipt.message_id IS NULL
+           AND m.created_at > COALESCE(cp.last_read_at, cp.joined_at)
+         )
+       )`,
     [userId],
   );
   return Number(result.rows[0]?.count ?? 0);
