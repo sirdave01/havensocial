@@ -2783,7 +2783,7 @@ export default function ConversationView({
                   onBlur={stopTyping}
                   placeholder={participant.can_send ? 'Write a message…' : 'Messaging unavailable'}
                   aria-label="Message"
-                  rows={2}
+                  rows={3}
                   maxLength={10000}
                   disabled={!participant.can_send || sending || requestingMicrophone}
                   style={{
@@ -2792,8 +2792,8 @@ export default function ConversationView({
                     boxSizing: 'border-box',
                     resize: 'vertical',
                     minWidth: 0,
-                    minHeight: 52,
-                    maxHeight: 180,
+                    minHeight: 88,
+                    maxHeight: 220,
                     padding: '12px 12px 12px 48px',
                     borderRadius: 12,
                     border: '1px solid var(--border, #334155)',
@@ -2931,14 +2931,18 @@ export default function ConversationView({
                 <button
                   type="submit"
                   disabled={!canSubmit}
+                  aria-label={sending ? 'Sending message' : 'Send message'}
+                  title={sending ? 'Sending message' : 'Send message'}
                   style={{
-                    minWidth: 88,
-                    minHeight: 46,
-                    padding: '0 14px',
+                    minWidth: 42,
+                    width: 42,
+                    minHeight: 42,
+                    height: 42,
+                    padding: 0,
                     display: 'inline-flex',
                     alignItems: 'center',
                     justifyContent: 'center',
-                    gap: 7,
+                    gap: 0,
                     borderRadius: 12,
                     background: '#2563EB',
                     color: '#FFFFFF',
@@ -2949,8 +2953,8 @@ export default function ConversationView({
                     opacity: !canSubmit ? 0.65 : 1,
                   }}
                 >
-                  <Send aria-hidden="true" size={17} />
-                  {sending ? 'Sending…' : 'Send'}
+                  <Send aria-hidden="true" size={16} />
+                  <span className="visually-hidden">{sending ? 'Sending message…' : 'Send message'}</span>
                 </button>
                 )}
             </div>

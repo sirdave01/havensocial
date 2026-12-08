@@ -405,15 +405,16 @@
 
 .compose-post-input textarea {
   flex: 1;
-  min-height: 7rem;
+  min-height: 10rem;
   min-width: 0;
   margin: 0;
-  padding: 1rem;
+  padding: 1.1rem;
   color: var(--text);
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: 0.9rem;
   box-shadow: none;
+  font-size: 1rem;
   line-height: 1.6;
   resize: vertical;
   transition: border-color 0.2s ease, box-shadow 0.2s ease;
@@ -669,6 +670,200 @@
 .media-picker-button:disabled {
   cursor: not-allowed;
   opacity: 0.6;
+}
+
+.compose-post-form {
+  display: grid;
+  gap: 0.8rem;
+}
+
+.compose-post-form > label {
+  margin: 0;
+  color: var(--text);
+  font-weight: 650;
+}
+
+.compose-post-attachment-row,
+.compose-post-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.compose-post-attachment-row {
+  min-height: 2.5rem;
+}
+
+.compose-post-attachment-row .media-selection-status {
+  margin: 0;
+}
+
+.compose-post-attachment-count {
+  margin-left: auto;
+  color: var(--text-muted);
+  font-size: 0.8rem;
+}
+
+.compose-post-icon-button {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 2.5rem;
+  width: 2.5rem;
+  min-width: 2.5rem;
+  height: 2.5rem;
+  min-height: 2.5rem;
+  margin: 0;
+  padding: 0;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 0.8rem;
+  box-shadow: none;
+  cursor: pointer;
+  transition: color 0.18s ease, background 0.18s ease, border-color 0.18s ease, transform 0.18s ease;
+}
+
+.compose-post-icon-button svg {
+  width: 1rem;
+  height: 1rem;
+}
+
+.compose-post-icon-button:hover:not(:disabled) {
+  color: var(--accent);
+  border-color: var(--accent);
+  transform: translateY(-1px);
+}
+
+.compose-post-icon-button:disabled,
+.compose-post-next:disabled,
+.compose-post-back:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+  transform: none;
+}
+
+.compose-post-submit {
+  color: #fff;
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.compose-post-submit:hover:not(:disabled) {
+  color: #fff;
+  filter: brightness(1.08);
+}
+
+.compose-post-actions {
+  justify-content: flex-end;
+  margin-top: 0.15rem;
+}
+
+.compose-post-next,
+.compose-post-back {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  min-height: 2.5rem;
+  padding: 0 0.9rem;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 0.8rem;
+  box-shadow: none;
+  font: inherit;
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.compose-post-next:hover:not(:disabled),
+.compose-post-back:hover:not(:disabled) {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.compose-post-character-count {
+  justify-self: end;
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 0.8rem;
+}
+
+.compose-post-schedule-page {
+  display: grid;
+  gap: 1rem;
+  padding: clamp(1rem, 3vw, 1.5rem);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 1rem;
+}
+
+.compose-post-schedule-header {
+  display: grid;
+  gap: 0.55rem;
+}
+
+.compose-post-back {
+  justify-self: start;
+  min-height: 2.2rem;
+  padding: 0 0.7rem;
+  font-size: 0.82rem;
+}
+
+.compose-post-step {
+  color: var(--accent);
+  font-size: 0.72rem;
+  font-weight: 750;
+  letter-spacing: 0.08em;
+}
+
+.compose-post-schedule-header h2,
+.compose-post-schedule-header p {
+  margin: 0;
+}
+
+.compose-post-schedule-header h2 {
+  color: var(--text);
+  font-size: 1.3rem;
+}
+
+.compose-post-schedule-header p,
+.post-scheduling-options small {
+  color: var(--text-muted);
+  font-size: 0.88rem;
+}
+
+.post-scheduling-options {
+  display: grid;
+  gap: 0.65rem;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.post-scheduling-options label {
+  margin-top: 0.35rem;
+  color: var(--text);
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.post-scheduling-options input {
+  width: 100%;
+  min-height: 2.75rem;
+  box-sizing: border-box;
+  padding: 0.6rem 0.75rem;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+}
+
+.post-scheduling-options small {
+  margin-top: 0.25rem;
+  line-height: 1.5;
 }
 
 .post-report-success {

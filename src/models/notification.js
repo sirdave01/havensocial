@@ -120,7 +120,7 @@ const createNotification = async (
 
 /**
  * Insert a message notification using the caller's message transaction.
- * A partial unique index prevents duplicate alerts for a recipient/message pair.
+ * Active recipients receive one reminder per sender/conversation until they reply.
  *
  * @param {import('pg').PoolClient} client
  * @param {number|string} recipientId
@@ -137,17 +137,56 @@ const createMessageNotification = async (
 ) => {
   if (String(recipientId) === String(actorId)) return null;
 
+  // Serialize this sender/recipient/conversation pair so simultaneous messages
+  // cannot create multiple active-user reminders before either transaction commits.
+  await client.query(
+    `SELECT pg_advisory_xact_lock(
+       hashtextextended(CONCAT_WS(':', $1::text, $2::text, $3::text), 0)
+     )`,
+    [recipientId, actorId, conversationId],
+  );
+
   const result = await client.query(
-    `INSERT INTO notifications (
+    `WITH recipient_presence AS (
+       SELECT EXISTS (
+         SELECT 1
+         FROM message_user_presence
+         WHERE user_id = $1
+           AND last_seen_at >= CURRENT_TIMESTAMP - INTERVAL '75 seconds'
+       ) AS is_active
+     )
+     INSERT INTO notifications (
        user_id, actor_id, type, conversation_id, message_id
      )
      SELECT recipient.users_id, actor.users_id, 'message', $3, $4
      FROM users recipient
      JOIN users actor ON actor.users_id = $2
+     CROSS JOIN recipient_presence
      WHERE recipient.users_id = $1
        AND recipient.app_status = 'ACTIVE'
        AND actor.app_status = 'ACTIVE'
        AND recipient.users_id <> actor.users_id
+       AND (
+         NOT recipient_presence.is_active
+         OR NOT EXISTS (
+           SELECT 1
+           FROM notifications previous
+           WHERE previous.user_id = recipient.users_id
+             AND previous.actor_id = actor.users_id
+             AND previous.type = 'message'
+             AND previous.conversation_id = $3
+             AND previous.message_id IS NOT NULL
+             AND previous.message_id < $4
+             AND NOT EXISTS (
+               SELECT 1
+               FROM messages response
+               WHERE response.conversation_id = $3
+                 AND response.sender_id = recipient.users_id
+                 AND response.message_id > previous.message_id
+                 AND response.is_deleted = FALSE
+             )
+         )
+       )
      ON CONFLICT (user_id, message_id)
        WHERE type = 'message' AND message_id IS NOT NULL
        DO NOTHING

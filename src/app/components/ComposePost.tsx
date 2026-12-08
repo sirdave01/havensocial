@@ -2,7 +2,7 @@
 
 import { useRouter } from 'next/navigation';
 
-import { ImagePlus } from 'lucide-react';
+import { ArrowLeft, ArrowRight, CalendarClock, ImagePlus, Send } from 'lucide-react';
 
 import { useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 
@@ -1067,6 +1067,8 @@ export default function ComposePost({
 
   const [uploadProgress, setUploadProgress] = useState('');
 
+  const [composerPage, setComposerPage] = useState<'compose' | 'schedule'>('compose');
+
   const [scheduledLocal, setScheduledLocal] = useState('');
 
   const [repliesOpenLocal, setRepliesOpenLocal] = useState('');
@@ -1084,6 +1086,10 @@ export default function ComposePost({
     : trimmedDisplayName
       ? `What's on your mind, ${trimmedDisplayName}?`
       : "What's on your mind?";
+
+  const canPost = (Boolean(content.trim()) || files.length > 0) &&
+    characterCount <= MAX_CONTENT_LENGTH &&
+    (!replyTo || Boolean(content.trim()));
 
   function chooseFiles(event: ChangeEvent<HTMLInputElement>) {
 
@@ -1143,6 +1149,7 @@ export default function ComposePost({
 
     const trimmedContent = content.trim();
     const hasMediaAttachments = files.length > 0;
+    const shouldSchedule = !replyTo && composerPage === 'schedule';
 
     // Feed posts may contain media without a caption. Replies still require
     // text, and a post with neither text nor attachments is not valid.
@@ -1172,13 +1179,21 @@ export default function ComposePost({
 
     const now = new Date();
 
-    const scheduledAt = scheduledLocal ? new Date(scheduledLocal) : null;
+    const scheduledAt = shouldSchedule && scheduledLocal ? new Date(scheduledLocal) : null;
 
     const repliesOpenAt = repliesOpenLocal ? new Date(repliesOpenLocal) : null;
 
     const repliesCloseAt = repliesCloseLocal ? new Date(repliesCloseLocal) : null;
 
-    if (scheduledLocal && (!scheduledAt || Number.isNaN(scheduledAt.getTime()) || scheduledAt <= now)) {
+    if (shouldSchedule && !scheduledLocal) {
+
+      setError('Choose a publication date and time.');
+
+      return;
+
+    }
+
+    if (shouldSchedule && (!scheduledAt || Number.isNaN(scheduledAt.getTime()) || scheduledAt <= now)) {
 
       setError('Choose a publication date and time in the future.');
 
@@ -1316,6 +1331,8 @@ export default function ComposePost({
 
       setRepliesCloseLocal('');
 
+      setComposerPage('compose');
+
       setSuccess(replyTo
 
         ? 'Reply posted.'
@@ -1354,215 +1371,199 @@ export default function ComposePost({
 
   }
 
+  function continueToSchedule() {
+    const trimmedContent = content.trim();
+
+    if (!trimmedContent && (Boolean(replyTo) || files.length === 0)) {
+      setError(
+        replyTo
+          ? 'Write a reply before sending.'
+          : 'Write something or attach at least one image or video before posting.',
+      );
+      setSuccess('');
+      return;
+    }
+
+    if (characterCount > MAX_CONTENT_LENGTH) {
+      setError('Post content cannot exceed 25,000 characters.');
+      setSuccess('');
+      return;
+    }
+
+    setError('');
+    setSuccess('');
+    setComposerPage('schedule');
+  }
+
   return (
 
-    <form onSubmit={submit}>
+    <form className="compose-post-form" onSubmit={submit}>
+      {composerPage === 'compose' || replyTo ? (
+        <>
+          <label htmlFor={textareaId}>{replyTo ? 'Reply' : 'Share a post'}</label>
 
-      <label htmlFor={textareaId}>{replyTo ? 'Reply' : 'Share a post'}</label>
+          <div className="compose-post-input">
+            <IdentityAvatar src={avatarUrl} className="profile-avatar-small" />
+            <MentionTextarea
+              id={textareaId}
+              name="content"
+              value={content}
+              onChange={(nextContent) => {
+                setContent(nextContent);
+                setError('');
+                setSuccess('');
+              }}
+              disabled={busy}
+              placeholder={placeholder}
+              ariaDescribedBy="post-character-count"
+              ariaInvalid={Boolean(error)}
+            />
+          </div>
 
-      <div className="compose-post-input">
+          <label htmlFor={`${textareaId}-media`}>Attach images or videos</label>
+          <input
+            id={`${textareaId}-media`}
+            ref={mediaInput}
+            className="visually-hidden"
+            type="file"
+            accept={[...ACCEPTED_MEDIA_TYPES, ...ACCEPTED_MEDIA_EXTENSIONS].join(',')}
+            multiple
+            disabled={busy || files.length >= MAX_MEDIA_PER_POST}
+            onChange={chooseFiles}
+          />
 
-        <IdentityAvatar src={avatarUrl} className="profile-avatar-small" />
+          <div className="compose-post-attachment-row">
+            <button
+              type="button"
+              className="media-picker-button compose-post-icon-button"
+              onClick={() => mediaInput.current?.click()}
+              disabled={busy || files.length >= MAX_MEDIA_PER_POST}
+              aria-label={files.length ? 'Add more media' : 'Choose images or videos'}
+              aria-describedby={`${textareaId}-media-status`}
+              title={files.length ? 'Add more media' : 'Attach images or videos'}
+            >
+              <ImagePlus aria-hidden="true" size={18} />
+            </button>
+            <p id={`${textareaId}-media-status`} className="media-selection-status" aria-live="polite">
+              {files.length ? `${files.length} file${files.length === 1 ? '' : 's'} selected` : 'No media selected'}
+            </p>
+            <span className="compose-post-attachment-count">
+              {files.length} / {MAX_MEDIA_PER_POST}
+            </span>
+          </div>
 
-        <MentionTextarea
+          {files.length > 0 && (
+            <ul className="compose-media-list">
+              {files.map((file, index) => (
+                <li key={`${file.name}-${file.lastModified}-${index}`}>
+                  {file.name}
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => setFiles((current) => current.filter((_, fileIndex) => fileIndex !== index))}
+                    aria-label={`Remove ${file.name}`}
+                  >
+                    Remove
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
 
-          id={textareaId}
+          <p id="post-character-count" className="compose-post-character-count" aria-live="polite">
+            {characterCount.toLocaleString()} / {MAX_CONTENT_LENGTH.toLocaleString()}
+          </p>
 
-          name="content"
-
-          value={content}
-
-          onChange={(nextContent) => {
-
-            setContent(nextContent);
-
-            setError('');
-
-            setSuccess('');
-
-          }}
-
-          disabled={busy}
-
-          placeholder={placeholder}
-
-          ariaDescribedBy="post-character-count"
-
-          ariaInvalid={Boolean(error)}
-
-        />
-
-      </div>
-
-      <label htmlFor={`${textareaId}-media`}>Attach images or videos</label>
-
-      <input
-
-        id={`${textareaId}-media`}
-
-        ref={mediaInput}
-
-        className="visually-hidden"
-
-        type="file"
-
-        accept={[...ACCEPTED_MEDIA_TYPES, ...ACCEPTED_MEDIA_EXTENSIONS].join(',')}
-
-        multiple
-
-        disabled={busy || files.length >= MAX_MEDIA_PER_POST}
-
-        onChange={chooseFiles}
-
-      />
-
-      <button
-
-        type="button"
-
-        className="media-picker-button"
-
-        onClick={() => mediaInput.current?.click()}
-
-        disabled={busy || files.length >= MAX_MEDIA_PER_POST}
-
-        aria-describedby={`${textareaId}-media-status`}
-
-      >
-
-        <ImagePlus aria-hidden="true" />
-
-        <span>{files.length ? 'Add more media' : 'Choose images or videos'}</span>
-
-      </button>
-
-      <p id={`${textareaId}-media-status`} className="media-selection-status" aria-live="polite">
-
-        {files.length ? `${files.length} file${files.length === 1 ? '' : 's'} selected` : 'No media selected'}
-
-      </p>
-
-      {files.length > 0 && (
-
-        <ul className="compose-media-list">
-
-          {files.map((file, index) => (
-
-            <li key={`${file.name}-${file.lastModified}-${index}`}>
-
-              {file.name}
-
+          {replyTo ? (
+            <button
+              type="submit"
+              className="compose-post-icon-button compose-post-submit"
+              disabled={busy || !canPost}
+              aria-label="Send reply"
+              title="Send reply"
+            >
+              <Send aria-hidden="true" size={16} />
+            </button>
+          ) : (
+            <div className="compose-post-actions">
               <button
-
-                type="button"
-
-                disabled={busy}
-
-                onClick={() => setFiles((current) => current.filter((_, fileIndex) => fileIndex !== index))}
-
-                aria-label={`Remove ${file.name}`}
-
+                type="submit"
+                className="compose-post-icon-button compose-post-submit"
+                disabled={busy || !canPost}
+                aria-label="Publish post now"
+                title="Publish post now"
               >
-
-                Remove
-
+                <Send aria-hidden="true" size={16} />
               </button>
+              <button
+                type="button"
+                className="compose-post-next"
+                disabled={busy || !canPost}
+                onClick={continueToSchedule}
+              >
+                Schedule <ArrowRight aria-hidden="true" size={15} />
+              </button>
+            </div>
+          )}
+        </>
+      ) : (
+        <section className="compose-post-schedule-page" aria-labelledby="schedule-post-heading">
+          <header className="compose-post-schedule-header">
+            <button
+              type="button"
+              className="compose-post-back"
+              disabled={busy}
+              onClick={() => setComposerPage('compose')}
+            >
+              <ArrowLeft aria-hidden="true" size={15} /> Back
+            </button>
+            <span className="compose-post-step">STEP 2 OF 2</span>
+            <h2 id="schedule-post-heading">Schedule your post</h2>
+            <p>Choose when your post should go live. Times use your local timezone.</p>
+          </header>
 
-            </li>
+          <fieldset className="post-scheduling-options">
+            <label htmlFor="post-scheduled-at">Publication date and time</label>
+            <input
+              id="post-scheduled-at"
+              type="datetime-local"
+              value={scheduledLocal}
+              disabled={busy}
+              onChange={(event) => setScheduledLocal(event.target.value)}
+              required
+            />
+            <label htmlFor="replies-open-at">Open replies at (optional)</label>
+            <input
+              id="replies-open-at"
+              type="datetime-local"
+              value={repliesOpenLocal}
+              disabled={busy}
+              onChange={(event) => setRepliesOpenLocal(event.target.value)}
+            />
+            <label htmlFor="replies-close-at">Close replies at (optional)</label>
+            <input
+              id="replies-close-at"
+              type="datetime-local"
+              value={repliesCloseLocal}
+              disabled={busy}
+              onChange={(event) => setRepliesCloseLocal(event.target.value)}
+            />
+            <small>Leave both reply times empty to keep replies open immediately and indefinitely.</small>
+          </fieldset>
 
-          ))}
-
-        </ul>
-
-      )}
-
-      <p>{files.length} / {MAX_MEDIA_PER_POST} attachments</p>
-
-      <p id="post-character-count" aria-live="polite">
-
-        {characterCount.toLocaleString()} / {MAX_CONTENT_LENGTH.toLocaleString()}
-
-      </p>
-
-      {!replyTo && (
-
-        <fieldset className="post-scheduling-options">
-
-          <legend>Post timing and reply availability</legend>
-
-          <label htmlFor="post-scheduled-at">Publish at (leave empty to post now)</label>
-
-          <input
-
-            id="post-scheduled-at"
-
-            type="datetime-local"
-
-            value={scheduledLocal}
-
-            disabled={busy}
-
-            onChange={(event) => setScheduledLocal(event.target.value)}
-
-          />
-
-          <label htmlFor="replies-open-at">Open replies at (optional)</label>
-
-          <input
-
-            id="replies-open-at"
-
-            type="datetime-local"
-
-            value={repliesOpenLocal}
-
-            disabled={busy}
-
-            onChange={(event) => setRepliesOpenLocal(event.target.value)}
-
-          />
-
-          <label htmlFor="replies-close-at">Close replies at (optional)</label>
-
-          <input
-
-            id="replies-close-at"
-
-            type="datetime-local"
-
-            value={repliesCloseLocal}
-
-            disabled={busy}
-
-            onChange={(event) => setRepliesCloseLocal(event.target.value)}
-
-          />
-
-          <small>Leave both reply times empty to keep replies open immediately and indefinitely.</small>
-
-        </fieldset>
-
+          <button
+            type="submit"
+            className="compose-post-icon-button compose-post-submit"
+            disabled={busy || !canPost}
+            aria-label="Schedule post"
+            title="Schedule post"
+          >
+            <CalendarClock aria-hidden="true" size={17} />
+          </button>
+        </section>
       )}
 
       {uploadProgress && <p role="status" aria-live="polite">{uploadProgress}</p>}
-
-      <button
-
-        type="submit"
-
-        className="btn-primary"
-
-        disabled={
-          busy ||
-          ((!content.trim()) && (Boolean(replyTo) || files.length === 0)) ||
-          characterCount > MAX_CONTENT_LENGTH
-        }
-
-      >
-
-        {busy ? 'Uploading / Saving…' : replyTo ? 'Reply' : scheduledLocal ? 'Schedule post' : 'Post'}
-
-      </button>
 
       {error && <p role="alert">{error}</p>}
 
