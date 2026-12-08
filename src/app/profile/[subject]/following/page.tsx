@@ -5,7 +5,6 @@ import { requireLinkedUser } from '@/lib/linked-user';
 import { getUserProfile } from '../../../../models/users.js';
 import { getFollowing } from '../../../../models/follow.js';
 import IdentityAvatar from '../../../components/IdentityAvatar';
-import MembershipBadge from '../../../components/MembershipBadge';
 import VerificationBadge from '../../../components/VerificationBadge';
 
 type FollowingRow = Record<string, unknown> & {
@@ -79,21 +78,11 @@ export default async function FollowingPage({
                       {bhidProfile?.name || 'HavenSocial user'}
                     </strong>
                     {bhidProfile && (
-                      <>
-                        <MembershipBadge
-                          tier={bhidProfile.membershipTier}
-                          claimStatus={bhidProfile.membershipClaimStatus}
-                          expiresAt={bhidProfile.membershipExpiresAt}
-                          verificationLevel={bhidProfile.verificationLevel}
-                          verificationTier={bhidProfile.verificationTier}
-                          verificationClaimStatus={bhidProfile.verificationClaimStatus}
-                        />
-                        <VerificationBadge
-                          level={bhidProfile.verificationLevel}
-                          tier={bhidProfile.verificationTier}
-                          claimStatus={bhidProfile.verificationClaimStatus}
-                        />
-                      </>
+                      <VerificationBadge
+                        level={bhidProfile.verificationLevel}
+                        tier={bhidProfile.verificationTier}
+                        claimStatus={bhidProfile.verificationClaimStatus}
+                      />
                     )}
                   </span>
                   <span style={{ color: 'var(--text-muted)', fontSize: '0.9rem', overflowWrap: 'anywhere' }}>
