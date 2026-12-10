@@ -8,6 +8,7 @@ import {
 } from '@/lib/creator-rewards';
 import { getCurrentBhidWallet } from '@/lib/bhid/profile';
 import { getHbtPayoutConfigurationStatus } from '@/lib/solana-payout';
+import Link from 'next/link';
 
 function displayDate(value: Date | string | null) {
   if (!value) return '—';
@@ -50,6 +51,9 @@ export default async function CreatorRewardsPage() {
         <p className="creator-rewards-eyebrow">HAVENSOCIAL CREATOR PROGRAM</p>
         <h1>Creator rewards</h1>
         <p>Earn $HBT for qualified views of your public posts and replies.</p>
+        <Link className="creator-rewards-link" href="/rewards/how-it-works">
+          How are creator rewards calculated?
+        </Link>
       </header>
 
       <section className="creator-rewards-balances" aria-label="Reward balances">

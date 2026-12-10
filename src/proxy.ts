@@ -4,6 +4,7 @@ import { NextRequest, NextResponse } from 'next/server';
 const publicPaths = new Set([
   '/',
   '/login',
+  '/rewards/how-it-works',
   '/auth/bhid',
   '/auth/bhid/callback',
 ]);
