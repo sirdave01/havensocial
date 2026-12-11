@@ -43,6 +43,22 @@ export function getBhidRedirectUri() {
   return parsed.href;
 }
 
+export function getBhidMembershipUrl() {
+  const issuer = process.env.BHID_ISSUER;
+  if (!issuer) {
+    throw new Error('BHID_ISSUER must be configured');
+  }
+
+  const membershipUrl = new URL('/membership', issuer);
+  if (
+    membershipUrl.protocol !== 'https:' &&
+    process.env.NODE_ENV === 'production'
+  ) {
+    throw new Error('BHID membership page must use HTTPS in production');
+  }
+  return membershipUrl.href;
+}
+
 export function getHavenSocialOrigin() {
   return new URL(getBhidRedirectUri()).origin;
 }

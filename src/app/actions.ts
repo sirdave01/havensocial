@@ -8,6 +8,15 @@ import { likeTweet, unlikeTweet } from '../models/like.js';
 import { followUser, unfollowUser } from '../models/follow.js';
 import { deleteTweet } from '../models/tweets.js';
 import { deleteUser, logAuditAction, toggleSuspendUser } from '../models/users.js';
+import { refreshCurrentBhidProfile } from '@/lib/bhid/session-tokens';
+
+export async function refreshBhidProfileAfterMembershipReturnAction() {
+  const user = await getLinkedUser();
+  if (!user) {
+    throw new Error('Sign in to refresh your BHID profile');
+  }
+  await refreshCurrentBhidProfile(user.users_id, user.bhid_sub);
+}
 
 export async function toggleLikeAction(formData: FormData) {
   const user = await getLinkedUser();

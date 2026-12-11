@@ -22,6 +22,18 @@ export type BhidProfile = {
   verificationClaimStatus: BhidVerificationClaimStatus;
 };
 
+export function shouldShowMembershipUpgrade(
+  profile: Pick<
+    BhidProfile,
+    'membershipTier' | 'membershipClaimStatus'
+  > | null | undefined,
+) {
+  return !(
+    profile?.membershipTier === 'DIAMOND' &&
+    profile.membershipClaimStatus === 'VALID'
+  );
+}
+
 export type BhidMembershipTier =
   | 'BASIC'
   | 'PREMIUM'

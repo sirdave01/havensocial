@@ -16,6 +16,7 @@ import {
   clearBhidWalletForSubject,
   resolveBhidProfileWithDiagnostic,
   saveBhidProfileSnapshot,
+  type BhidProfile,
   type BhidSolanaWalletClaims,
 } from './profile';
 
@@ -120,6 +121,42 @@ export async function refreshCurrentBhidAuthorization(
   return { accessToken, grantedScopes };
 }
 
+async function synchronizeCurrentBhidProfile(
+  authorization: CurrentBhidAuthorization,
+  bhidSubject: string,
+) {
+  const config = await getBhidConfiguration();
+  const synchronized = await resolveBhidProfileWithDiagnostic(
+    config,
+    authorization.accessToken,
+    bhidSubject,
+    authorization.grantedScopes,
+  );
+  await saveBhidProfileSnapshot(
+    synchronized.profile,
+    synchronized.membership,
+    synchronized.verification,
+    synchronized.wallet,
+  );
+  return synchronized;
+}
+
+export async function refreshCurrentBhidProfile(
+  userId: string | number,
+  bhidSubject: string,
+): Promise<BhidProfile> {
+  const authorization = await refreshCurrentBhidAuthorization(userId);
+  if (!authorization) {
+    throw new Error('Current BHID authorization is unavailable');
+  }
+
+  const synchronized = await synchronizeCurrentBhidProfile(
+    authorization,
+    bhidSubject,
+  );
+  return synchronized.profile;
+}
+
 export async function clearCurrentBhidWalletAuthorization(
   userId: string | number,
   bhidSubject: string,
@@ -156,18 +193,9 @@ export async function refreshCurrentBhidWallet(
     };
   }
 
-  const config = await getBhidConfiguration();
-  const synchronized = await resolveBhidProfileWithDiagnostic(
-    config,
-    authorization.accessToken,
+  const synchronized = await synchronizeCurrentBhidProfile(
+    authorization,
     bhidSubject,
-    authorization.grantedScopes,
-  );
-  await saveBhidProfileSnapshot(
-    synchronized.profile,
-    synchronized.membership,
-    synchronized.verification,
-    synchronized.wallet,
   );
   return synchronized.wallet;
 }

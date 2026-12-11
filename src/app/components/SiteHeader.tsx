@@ -1,7 +1,11 @@
 import Link from 'next/link';
 import { Coins, Flag } from 'lucide-react';
 
-import { getCurrentBhidProfile } from '@/lib/bhid/profile';
+import { getBhidMembershipUrl } from '@/lib/bhid';
+import {
+  getCurrentBhidProfile,
+  shouldShowMembershipUpgrade,
+} from '@/lib/bhid/profile';
 import { getLinkedUser } from '@/lib/linked-user';
 import { getUnreadNotificationCount } from '@/models/notification.js';
 import { getUnreadMessageCount } from '@/models/messaging.js';
@@ -12,6 +16,7 @@ import NavIcon, { type NavIconName } from './NavIcon';
 import NotificationNavItem from './NotificationNavItem';
 import MessagesNavItem from './MessagesNavItem';
 import ThemeToggle from './ThemeToggle';
+import UpgradeNavItem from './UpgradeNavItem';
 
 const navigation: { href: string; label: string; icon: NavIconName }[] = [
   { href: '/feed', label: 'Home', icon: 'home' },
@@ -91,6 +96,10 @@ export default async function SiteHeader() {
               </Link>
             );
           })}
+
+          {shouldShowMembershipUpgrade(profile) && (
+            <UpgradeNavItem href={getBhidMembershipUrl()} />
+          )}
 
           <Link
             href="/creator-rewards"
