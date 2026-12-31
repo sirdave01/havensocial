@@ -4,7 +4,7 @@ import { useRouter } from 'next/navigation';
 
 import { ArrowLeft, ArrowRight, CalendarClock, ImagePlus, Send } from 'lucide-react';
 
-import { useRef, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 
 import IdentityAvatar from './IdentityAvatar';
 
@@ -47,6 +47,8 @@ type UploadedMedia = { key: string; thumbnailKey?: string };
 type UploadUrlResult = { uploadUrl?: string; key?: string; message?: string };
 
 type PreparedMedia = { file: File; contentType: string };
+
+type LocalMediaPreview = { file: File; url: string; isVideo: boolean };
 
 type MultipartStartResult = {
 
@@ -1063,6 +1065,8 @@ export default function ComposePost({
 
   const [files, setFiles] = useState<File[]>([]);
 
+  const [mediaPreviews, setMediaPreviews] = useState<LocalMediaPreview[]>([]);
+
   const [error, setError] = useState('');
 
   const [success, setSuccess] = useState('');
@@ -1076,6 +1080,20 @@ export default function ComposePost({
   const [repliesOpenLocal, setRepliesOpenLocal] = useState('');
 
   const [repliesCloseLocal, setRepliesCloseLocal] = useState('');
+
+  useEffect(() => {
+    const previews = files.map((file) => ({
+      file,
+      url: URL.createObjectURL(file),
+      isVideo: getSupportedContentType(file)?.startsWith('video/') ?? false,
+    }));
+
+    setMediaPreviews(previews);
+
+    return () => {
+      previews.forEach(({ url }) => URL.revokeObjectURL(url));
+    };
+  }, [files]);
 
   const characterCount = Array.from(content).length;
   const remainingCharacters = MAX_CONTENT_LENGTH - characterCount;
@@ -1481,19 +1499,41 @@ export default function ComposePost({
 
           {files.length > 0 && (
             <ul className="compose-media-list">
-              {files.map((file, index) => (
-                <li key={`${file.name}-${file.lastModified}-${index}`}>
-                  {file.name}
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => setFiles((current) => current.filter((_, fileIndex) => fileIndex !== index))}
-                    aria-label={`Remove ${file.name}`}
-                  >
-                    Remove
-                  </button>
-                </li>
-              ))}
+              {files.map((file, index) => {
+                const preview = mediaPreviews.find((item) => item.file === file);
+
+                return (
+                  <li key={`${file.name}-${file.lastModified}-${index}`}>
+                    {preview && (preview.isVideo ? (
+                      <video
+                        className="compose-media-preview"
+                        src={preview.url}
+                        controls
+                        playsInline
+                        preload="metadata"
+                        aria-label={`Preview of ${file.name}`}
+                      />
+                    ) : (
+                      <img
+                        className="compose-media-preview"
+                        src={preview.url}
+                        alt={`Preview of ${file.name}`}
+                      />
+                    ))}
+                    <div className="compose-media-preview-details">
+                      <span>{file.name}</span>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => setFiles((current) => current.filter((_, fileIndex) => fileIndex !== index))}
+                        aria-label={`Remove ${file.name}`}
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  </li>
+                );
+              })}
             </ul>
           )}
 

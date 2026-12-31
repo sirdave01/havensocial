@@ -1488,12 +1488,31 @@
 }
 
 .compose-media-list li {
+  display: grid;
+  gap: 0.65rem;
+  min-width: 0;
+  padding: 0.75rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 0.8rem;
+  overflow-wrap: anywhere;
+}
+
+.compose-media-preview {
+  display: block;
+  width: 100%;
+  max-height: 22rem;
+  border-radius: 0.55rem;
+  background: var(--bg);
+  object-fit: contain;
+}
+
+.compose-media-preview-details {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
   min-width: 0;
-  overflow-wrap: anywhere;
 }
 
 .compose-media-list button {
