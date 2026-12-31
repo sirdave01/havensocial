@@ -9,7 +9,7 @@ export default async function HomePage() {
   return (
     <main className="hero-section">
       <div className="hero-content">
-        <img src="/images/havensocial_logo.webp" alt="HavenSocial" className="hero-logo" />
+        <img src="/images/havensocial_logo.png" alt="HavenSocial" className="hero-logo" />
         <h1>What’s happening now</h1>
         <p className="hero-subtitle">
           Join the next-generation SocialFi platform. Connect meaningfully, share your voice, build

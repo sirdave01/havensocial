@@ -41,7 +41,7 @@ export default async function SiteHeader() {
     <header>
       <div className="header-container">
         <Link href="/" className="logo" aria-label="HavenSocial Home">
-          <img src="/images/havensocial_logo.webp" alt="HavenSocial" />
+          <img src="/images/havensocial_logo.png" alt="HavenSocial" />
         </Link>
 
         <div className="header-actions">

@@ -87,8 +87,8 @@ function buildNotification(
   return {
     title: 'HavenSocial',
     body,
-    icon: '/images/havensocial_logo.webp',
-    badge: '/images/havensocial_logo.webp',
+    icon: '/images/havensocial_logo.png',
+    badge: '/images/havensocial_logo.png',
     tag:
       (normalizedType === 'message' || normalizedType === 'message_reminder') &&
       conversationId != null

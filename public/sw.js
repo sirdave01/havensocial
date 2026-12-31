@@ -55,8 +55,8 @@ self.addEventListener('push', (event) => {
       typeof payload.body === 'string' && payload.body.trim()
         ? payload.body
         : 'You have a new notification.',
-    icon: '/images/havensocial_logo.webp',
-    badge: '/images/havensocial_logo.webp',
+    icon: '/images/havensocial_logo.png',
+    badge: '/images/havensocial_logo.png',
     tag:
       typeof payload.tag === 'string'
         ? payload.tag
