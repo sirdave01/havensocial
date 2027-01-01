@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import Link from 'next/link';
 
 import {
@@ -6,7 +7,6 @@ import {
 } from '@/lib/bhid/profile';
 import { requireLinkedUser } from '@/lib/linked-user';
 import {
-  getHomeFeed,
   getFollowingFeed,
   getUnseenFeed,
 } from '../../models/tweets.js';
@@ -16,6 +16,8 @@ import PostCard, { type Post } from '../components/PostCard';
 const PAGE_SIZE = 20;
 const MAX_PAGE = 10000;
 
+export const dynamic = 'force-dynamic';
+
 function parsePage(value?: string) {
   const parsed = Number(value);
   return Number.isSafeInteger(parsed) && parsed >= 1
@@ -23,14 +25,14 @@ function parsePage(value?: string) {
     : 1;
 }
 
-function feedPageHref(tab: string, page: number, catchUp = false, cursor?: string) {
+function feedPageHref(tab: string, page: number, shuffleSeed?: string, cursor?: string) {
   const params = new URLSearchParams();
   if (tab === 'following') params.set('tab', 'following');
-  if (catchUp) {
-    params.set('catchUp', '1');
-    if (cursor) params.set('catchUpCursor', cursor);
-  } else if (page > 1) {
+  if (tab === 'following' && page > 1) {
     params.set('page', String(page));
+  } else if (tab === 'for-you' && shuffleSeed) {
+    params.set('shuffleSeed', shuffleSeed);
+    if (cursor) params.set('shuffleCursor', cursor);
   }
   const query = params.toString();
   return query ? `/feed?${query}` : '/feed';
@@ -42,8 +44,8 @@ export default async function FeedPage({
   searchParams: Promise<{
     tab?: string;
     page?: string;
-    catchUp?: string;
-    catchUpCursor?: string;
+    shuffleSeed?: string;
+    shuffleCursor?: string;
     error?: string;
   }>;
 }) {
@@ -51,36 +53,37 @@ export default async function FeedPage({
   const {
     tab,
     page: pageParam,
-    catchUp: catchUpParam,
-    catchUpCursor: rawCatchUpCursor,
+    shuffleSeed: rawShuffleSeed,
+    shuffleCursor: rawShuffleCursor,
     error,
   } = await searchParams;
   const activeTab = tab === 'following' ? 'following' : 'for-you';
-  const catchUp = catchUpParam === '1';
-  const catchUpCursor = rawCatchUpCursor && /^[a-f0-9]{32}$/.test(rawCatchUpCursor)
-    ? rawCatchUpCursor
+  const shuffleSeed = rawShuffleSeed && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(rawShuffleSeed)
+    ? rawShuffleSeed
+    : randomUUID();
+  const shuffleCursor = rawShuffleCursor && /^[a-f0-9]{32}$/.test(rawShuffleCursor)
+    ? rawShuffleCursor
     : null;
   const page = parsePage(pageParam);
-  const offset = catchUp ? 0 : (page - 1) * PAGE_SIZE;
+  const offset = activeTab === 'following' ? (page - 1) * PAGE_SIZE : 0;
 
   const [feedRows, currentProfile] = await Promise.all([
-    catchUp
-      ? getUnseenFeed(
+    activeTab === 'following'
+      ? getFollowingFeed(user.users_id, PAGE_SIZE + 1, offset)
+      : getUnseenFeed(
         user.users_id,
         PAGE_SIZE + 1,
-        offset,
-        activeTab === 'following',
-        catchUpCursor,
-      )
-      : activeTab === 'following'
-        ? getFollowingFeed(user.users_id, PAGE_SIZE + 1, offset)
-        : getHomeFeed(user.users_id, PAGE_SIZE + 1, offset),
+        0,
+        false,
+        shuffleCursor,
+        shuffleSeed,
+      ),
     getCurrentBhidProfile(user.bhid_sub),
   ]);
 
   const hasNextPage = feedRows.length > PAGE_SIZE;
   const feed = feedRows.slice(0, PAGE_SIZE) as (Post & { catch_up_cursor?: string })[];
-  const nextCatchUpCursor = catchUp && feed.length
+  const nextShuffleCursor = activeTab === 'for-you' && feed.length
     ? feed[feed.length - 1].catch_up_cursor
     : undefined;
 
@@ -120,12 +123,12 @@ export default async function FeedPage({
       </div>
 
       <nav className="feed-tabs" aria-label="Feed type">
-        <Link
+        <a
           className={activeTab === 'for-you' ? 'tab active' : 'tab'}
-          href={feedPageHref('for-you', 1)}
+          href="/feed"
         >
           For You
-        </Link>
+        </a>
         <Link
           className={activeTab === 'following' ? 'tab active' : 'tab'}
           href={feedPageHref('following', 1)}
@@ -134,16 +137,10 @@ export default async function FeedPage({
         </Link>
       </nav>
 
-      <div className="feed-page-actions">
-        <Link href={feedPageHref(activeTab, 1, !catchUp)}>
-          {catchUp ? 'Back to latest posts' : 'Catch up on unseen posts'}
-        </Link>
-      </div>
-
       <section className="feed" aria-label="Posts">
-        {catchUp && (
+        {activeTab === 'for-you' && (
           <p className="empty-feed">
-            Shuffled public posts you haven’t viewed yet. Older posts are included.
+            A shuffled mix of public posts you haven’t viewed yet, including older posts.
           </p>
         )}
         {feed.length ? (
@@ -165,7 +162,7 @@ export default async function FeedPage({
           ))
         ) : (
           <p className="empty-feed">
-            {catchUp
+            {activeTab === 'for-you'
               ? 'You’re all caught up on unseen posts.'
               : page > 1
                 ? 'There are no more posts on this page.'
@@ -174,17 +171,20 @@ export default async function FeedPage({
         )}
       </section>
 
-      {(catchUp ? hasNextPage : page > 1 || hasNextPage) && (
+      {(activeTab === 'for-you' ? hasNextPage : page > 1 || hasNextPage) && (
         <nav className="feed-pagination" aria-label="Feed pages">
-          {!catchUp && page > 1 && (
-            <Link href={feedPageHref(activeTab, page - 1, catchUp)} rel="prev">
+          {activeTab === 'following' && page > 1 && (
+            <Link href={feedPageHref(activeTab, page - 1)} rel="prev">
               Newer posts
             </Link>
           )}
-          {!catchUp && <span>Page {page}</span>}
+          {activeTab === 'following' && <span>Page {page}</span>}
           {hasNextPage && (
-            <Link href={feedPageHref(activeTab, page + 1, catchUp, nextCatchUpCursor)} rel="next">
-              {catchUp ? 'More unseen posts' : 'Older posts'}
+            <Link
+              href={feedPageHref(activeTab, page + 1, shuffleSeed, nextShuffleCursor)}
+              rel="next"
+            >
+              {activeTab === 'for-you' ? 'More unseen posts' : 'Older posts'}
             </Link>
           )}
         </nav>

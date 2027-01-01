@@ -45,6 +45,7 @@ export default async function DirectConversationPage({
         participant={data.conversation}
         initialMessages={data.messages}
         initialHasMore={data.hasMore}
+        initialPinnedMessages={data.pinnedMessages}
       />
     </main>
   );

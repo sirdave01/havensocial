@@ -79,6 +79,19 @@ export default async function SiteHeader() {
               ? `/profile/${encodeURIComponent(user.bhid_sub)}`
               : item.href;
 
+            if (item.label === 'Home') {
+              return (
+                <a
+                  href={href}
+                  className="nav-item"
+                  aria-label={item.label}
+                  key={item.label}
+                >
+                  <NavIcon name={item.icon} />
+                </a>
+              );
+            }
+
             return (
               <Link
                 href={href}

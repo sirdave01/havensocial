@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 const CONVERSATION_REFRESH_INTERVAL_MS = 10_000;
 
@@ -72,10 +72,19 @@ export default function MessageConversationList({
   const [refreshError, setRefreshError] = useState('');
   const [actionError, setActionError] = useState('');
   const [busyConversationId, setBusyConversationId] = useState<string | null>(null);
+  const [openActionsConversationId, setOpenActionsConversationId] = useState<string | null>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+  const suppressClickRef = useRef(false);
 
   useEffect(() => {
     setConversations(initialConversations);
   }, [initialConversations]);
+
+  useEffect(() => () => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+    }
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -181,6 +190,7 @@ export default function MessageConversationList({
                 : { ...item, is_blocked_by_me: enabled })
           .sort((a, b) => Number(b.is_pinned) - Number(a.is_pinned)));
       }
+      setOpenActionsConversationId(null);
       window.dispatchEvent(new Event('havensocial:messages-updated'));
     } catch (error) {
       setActionError(error instanceof Error ? error.message : 'This conversation setting could not be saved.');
@@ -223,11 +233,60 @@ export default function MessageConversationList({
         const isOwnLastMessage =
           String(conversation.last_message_sender_id) === String(viewerId);
         const preview = conversation.last_message_content || 'Start a conversation';
+        const actions = [
+          ['pin', conversation.is_pinned ? 'Unpin conversation' : 'Pin conversation'],
+          ['mute', conversation.is_muted ? 'Unmute' : 'Mute'],
+          ['archive', archivedView ? 'Move to inbox' : 'Archive'],
+          ['block', conversation.is_blocked_by_me ? 'Unblock account' : 'Block account'],
+          ['delete', 'Delete conversation'],
+        ] as const;
 
         return (
           <div
             key={conversation.conversation_id}
+            onPointerDown={(event) => {
+              if (event.pointerType === 'mouse' && event.button !== 0) return;
+              if (longPressTimerRef.current !== null) {
+                window.clearTimeout(longPressTimerRef.current);
+              }
+              longPressTimerRef.current = window.setTimeout(() => {
+                suppressClickRef.current = true;
+                setOpenActionsConversationId(conversation.conversation_id);
+              }, 500);
+            }}
+            onPointerUp={() => {
+              if (longPressTimerRef.current !== null) {
+                window.clearTimeout(longPressTimerRef.current);
+                longPressTimerRef.current = null;
+              }
+            }}
+            onPointerLeave={() => {
+              if (longPressTimerRef.current !== null) {
+                window.clearTimeout(longPressTimerRef.current);
+                longPressTimerRef.current = null;
+              }
+            }}
+            onPointerCancel={() => {
+              if (longPressTimerRef.current !== null) {
+                window.clearTimeout(longPressTimerRef.current);
+                longPressTimerRef.current = null;
+              }
+            }}
+            onContextMenu={(event) => {
+              event.preventDefault();
+              setOpenActionsConversationId(conversation.conversation_id);
+            }}
+            onClickCapture={(event) => {
+              if (!suppressClickRef.current) return;
+              event.preventDefault();
+              event.stopPropagation();
+              suppressClickRef.current = false;
+            }}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') setOpenActionsConversationId(null);
+            }}
             style={{
+              position: 'relative',
               display: 'flex',
               alignItems: 'center',
               gap: 8,
@@ -314,41 +373,83 @@ export default function MessageConversationList({
               </div>
             </div>
           </Link>
-          <select
-            aria-label={`Options for ${conversation.other_name}`}
-            value=""
+          <button
+            type="button"
+            aria-label={`Open actions for ${conversation.other_name}`}
+            aria-expanded={openActionsConversationId === conversation.conversation_id}
+            aria-haspopup="true"
             disabled={busyConversationId === conversation.conversation_id}
-            onChange={(event) => {
-              const action = event.target.value as 'pin' | 'mute' | 'archive' | 'block' | 'delete';
-              if (!action) return;
-              const enabled = action === 'pin'
-                ? !conversation.is_pinned
-                : action === 'mute'
-                  ? !conversation.is_muted
-                  : action === 'archive'
-                    ? !archivedView
-                    : action === 'block'
-                      ? !conversation.is_blocked_by_me
-                      : true;
-              void updateConversation(conversation, action, enabled);
-            }}
+            onClick={() => setOpenActionsConversationId((current) => (
+              current === conversation.conversation_id ? null : conversation.conversation_id
+            ))}
             style={{
               flex: '0 0 auto',
-              maxWidth: 132,
               minHeight: 36,
+              minWidth: 36,
+              padding: '0 10px',
               borderRadius: 8,
               border: '1px solid var(--border, #cbd5e1)',
               background: 'var(--surface, transparent)',
               color: 'inherit',
+              cursor: 'pointer',
             }}
           >
-            <option value="">Options…</option>
-            <option value="pin">{conversation.is_pinned ? 'Unpin conversation' : 'Pin conversation'}</option>
-            <option value="mute">{conversation.is_muted ? 'Unmute' : 'Mute'}</option>
-            <option value="archive">{archivedView ? 'Move to inbox' : 'Archive'}</option>
-            <option value="block">{conversation.is_blocked_by_me ? 'Unblock account' : 'Block account'}</option>
-            <option value="delete">Delete conversation</option>
-          </select>
+            ...
+          </button>
+          {openActionsConversationId === conversation.conversation_id && (
+            <div
+              role="group"
+              aria-label={`Actions for ${conversation.other_name}`}
+              style={{
+                position: 'absolute',
+                zIndex: 5,
+                top: 'calc(100% - 4px)',
+                right: 12,
+                width: 'min(220px, calc(100vw - 48px))',
+                padding: 5,
+                border: '1px solid var(--border, #cbd5e1)',
+                borderRadius: 10,
+                background: 'var(--surface, #fff)',
+                color: 'var(--foreground, #0f172a)',
+                boxShadow: '0 8px 24px rgba(0,0,0,.18)',
+              }}
+            >
+              {actions.map(([action, label]) => (
+                <button
+                  key={action}
+                  type="button"
+                  disabled={busyConversationId === conversation.conversation_id}
+                  onClick={() => {
+                    setOpenActionsConversationId(null);
+                    const enabled = action === 'pin'
+                      ? !conversation.is_pinned
+                      : action === 'mute'
+                        ? !conversation.is_muted
+                        : action === 'archive'
+                          ? !archivedView
+                          : action === 'block'
+                            ? !conversation.is_blocked_by_me
+                            : true;
+                    void updateConversation(conversation, action, enabled);
+                  }}
+                  style={{
+                    display: 'block',
+                    width: '100%',
+                    minHeight: 38,
+                    padding: '8px 10px',
+                    border: 0,
+                    borderRadius: 6,
+                    background: 'transparent',
+                    color: action === 'delete' ? '#dc2626' : 'inherit',
+                    textAlign: 'left',
+                    cursor: 'pointer',
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
           </div>
         );
       })}

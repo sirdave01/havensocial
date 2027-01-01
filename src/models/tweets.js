@@ -551,6 +551,7 @@ const getFeed = async (
   followingOnly = false,
   unseenOnly = false,
   afterShuffleKey = null,
+  shuffleSeed = null,
 ) => {
   const safeLimit = Math.min(
     Math.max(Number(limit) || 20, 1),
@@ -627,7 +628,7 @@ const getFeed = async (
     SELECT
       feed_items.*,
       CASE WHEN $5::boolean THEN md5(
-        CONCAT_WS(':', feed_items.tweet_id::text, $1::bigint)
+        CONCAT_WS(':', feed_items.tweet_id::text, $1::bigint, $7::text)
       ) END AS catch_up_cursor,
 
       reply_parent_author.bhid_sub AS reply_to_author_sub,
@@ -708,7 +709,7 @@ const getFeed = async (
           NOT feed_items.is_reshare
           AND feed_items.user_id <> $1
           AND ($6::text IS NULL OR md5(
-            CONCAT_WS(':', feed_items.tweet_id::text, $1::bigint)
+            CONCAT_WS(':', feed_items.tweet_id::text, $1::bigint, $7::text)
           ) > $6)
           AND feed_items.visibility = 'PUBLIC'
           AND NOT EXISTS (
@@ -735,7 +736,7 @@ const getFeed = async (
 
     ORDER BY
       CASE WHEN $5::boolean THEN md5(
-        CONCAT_WS(':', feed_items.tweet_id::text, $1::bigint)
+        CONCAT_WS(':', feed_items.tweet_id::text, $1::bigint, $7::text)
       ) END ASC,
       CASE WHEN NOT $5::boolean THEN feed_items.feed_created_at END DESC,
       CASE WHEN NOT $5::boolean THEN feed_items.is_reshare END DESC,
@@ -754,6 +755,7 @@ const getFeed = async (
     followingOnly,
     unseenOnly,
     afterShuffleKey,
+    shuffleSeed,
   ]);
 
   await attachMedia(rows);
@@ -775,6 +777,7 @@ const getFollowingFeed = (
 
 /**
  * @param {string | null} [afterShuffleKey=null]
+ * @param {string | null} [shuffleSeed=null]
  */
 const getUnseenFeed = (
   viewerId,
@@ -782,7 +785,8 @@ const getUnseenFeed = (
   offset = 0,
   followingOnly = false,
   afterShuffleKey = null,
-) => getFeed(viewerId, limit, offset, followingOnly, true, afterShuffleKey);
+  shuffleSeed = null,
+) => getFeed(viewerId, limit, offset, followingOnly, true, afterShuffleKey, shuffleSeed);
 
 // ==================== DELETE TWEET (SOFT) ====================
 

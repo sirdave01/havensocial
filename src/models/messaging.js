@@ -634,6 +634,23 @@ export async function getDirectConversationMessages(conversationId, userId, befo
   if (before != null && !safeBefore) throw new Error('INVALID_MESSAGE_CURSOR');
   const safeLimit = clampLimit(limit, 50);
 
+  const pinnedResult = await db.query(
+    `SELECT
+       m.message_id::text AS message_id,
+       m.content,
+       COALESCE(NULLIF(BTRIM(profile.name), ''), 'HavenSocial user') AS sender_name,
+       m.created_at
+     FROM message_pins pin
+     JOIN messages m ON m.message_id = pin.message_id
+     JOIN users sender ON sender.users_id = m.sender_id
+     LEFT JOIN bhid_profile_cache profile ON profile.bhid_sub = sender.bhid_sub
+     WHERE pin.user_id = $2
+       AND m.conversation_id = $1
+       AND m.is_deleted = FALSE
+     ORDER BY m.message_id DESC`,
+    [conversation.conversation_id, userId],
+  );
+
   const result = await db.query(
     `SELECT
        m.message_id::text AS message_id,
@@ -871,7 +888,12 @@ export async function getDirectConversationMessages(conversationId, userId, befo
     }
   }
 
-  return { conversation, messages, hasMore };
+  return {
+    conversation,
+    messages,
+    hasMore,
+    pinnedMessages: pinnedResult.rows,
+  };
 }
 
 /** Search text in one direct conversation. Search results never cross membership boundaries. */

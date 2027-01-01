@@ -99,6 +99,13 @@ type MessageItem = {
   location?: MessageLocation | null;
 };
 
+type PinnedMessage = {
+  message_id: string;
+  content: string | null;
+  sender_name: string;
+  created_at: string | Date;
+};
+
 type OtherParticipant = {
   other_sub: string;
   other_name: string;
@@ -589,14 +596,17 @@ export default function ConversationView({
   participant,
   initialMessages,
   initialHasMore,
+  initialPinnedMessages,
 }: {
   conversationId: string;
   viewerId: string;
   participant: OtherParticipant;
   initialMessages: MessageItem[];
   initialHasMore: boolean;
+  initialPinnedMessages: PinnedMessage[];
 }) {
   const [messages, setMessages] = useState(initialMessages);
+  const [pinnedMessages, setPinnedMessages] = useState(initialPinnedMessages);
   const [hasMore, setHasMore] = useState(initialHasMore);
   const [content, setContent] = useState('');
   const [scheduleMessage, setScheduleMessage] = useState(false);
@@ -884,6 +894,17 @@ export default function ConversationView({
           ? { ...item, is_pinned: payload.pinned }
           : item
       )));
+      setPinnedMessages((current) => payload.pinned
+        ? [
+          {
+            message_id: message.message_id,
+            content: message.content,
+            sender_name: message.sender_name,
+            created_at: message.created_at,
+          },
+          ...current.filter((item) => item.message_id !== message.message_id),
+        ]
+        : current.filter((item) => item.message_id !== message.message_id));
       setOpenMessageMenuId(null);
       setSelectedMessageId(null);
     } catch (caught) {
@@ -1040,6 +1061,35 @@ export default function ConversationView({
     });
   }
 
+  async function loadMessagesAround(messageId: string) {
+    const response = await fetch(
+      `/api/messages/conversations/${encodeURIComponent(conversationId)}/messages?around=${encodeURIComponent(messageId)}`,
+      { credentials: 'same-origin', cache: 'no-store' },
+    );
+    const payload = await readJson<{ messages?: MessageItem[]; hasMore?: boolean; message?: string }>(response);
+    if (!response.ok || !Array.isArray(payload?.messages)) {
+      throw new Error(payload?.message || 'That message could not be opened.');
+    }
+    setMessages(payload.messages);
+    setHasMore(Boolean(payload.hasMore));
+    setPendingJumpMessageId(messageId);
+    isNearBottom.current = true;
+  }
+
+  async function jumpToPinnedMessage(messageId: string) {
+    if (messages.some((message) => message.message_id === messageId)) {
+      scrollToMessage(messageId);
+      return;
+    }
+
+    setError('');
+    try {
+      await loadMessagesAround(messageId);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'That message could not be opened.');
+    }
+  }
+
   async function searchConversationMessages(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const query = searchQuery.trim();
@@ -1077,18 +1127,7 @@ export default function ConversationView({
     setJumpingToSearchResult(true);
     setSearchError('');
     try {
-      const response = await fetch(
-        `/api/messages/conversations/${encodeURIComponent(conversationId)}/messages?around=${encodeURIComponent(result.message_id)}`,
-        { credentials: 'same-origin', cache: 'no-store' },
-      );
-      const payload = await readJson<{ messages?: MessageItem[]; hasMore?: boolean; message?: string }>(response);
-      if (!response.ok || !Array.isArray(payload?.messages)) {
-        throw new Error(payload?.message || 'That message could not be opened.');
-      }
-      setMessages(payload.messages);
-      setHasMore(Boolean(payload.hasMore));
-      setPendingJumpMessageId(result.message_id);
-      isNearBottom.current = true;
+      await loadMessagesAround(result.message_id);
       setSearchOpen(false);
     } catch (caught) {
       setSearchError(caught instanceof Error ? caught.message : 'That message could not be opened.');
@@ -2077,6 +2116,48 @@ export default function ConversationView({
           <span className="search-button-label">Search</span>
         </button>
       </header>
+
+      {pinnedMessages.length > 0 && (
+        <aside
+          aria-label="Pinned messages"
+          style={{
+            flex: '0 0 auto',
+            maxHeight: 128,
+            overflowY: 'auto',
+            padding: '8px 14px',
+            borderBottom: '1px solid var(--border, #ddd)',
+            background: 'var(--notification-unread-background, rgba(37,99,235,.045))',
+          }}
+        >
+          <strong style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 5, fontSize: 12 }}>
+            <Pin size={14} aria-hidden="true" /> Pinned messages
+          </strong>
+          {pinnedMessages.map((message) => (
+            <button
+              key={message.message_id}
+              type="button"
+              onClick={() => void jumpToPinnedMessage(message.message_id)}
+              style={{
+                display: 'block',
+                width: '100%',
+                padding: '5px 0',
+                border: 0,
+                background: 'transparent',
+                color: 'inherit',
+                textAlign: 'left',
+                cursor: 'pointer',
+              }}
+            >
+              <span style={{ display: 'block', fontSize: 12, fontWeight: 600 }}>
+                {message.sender_name}
+              </span>
+              <span style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 12, opacity: 0.8 }}>
+                {message.content?.trim() || 'Attachment'} · Open message
+              </span>
+            </button>
+          ))}
+        </aside>
+      )}
 
       {searchOpen && (
         <section className="conversation-search" aria-label="Search messages">
