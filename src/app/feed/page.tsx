@@ -140,7 +140,7 @@ export default async function FeedPage({
       <section className="feed" aria-label="Posts">
         {activeTab === 'for-you' && (
           <p className="empty-feed">
-            A shuffled mix of recent and older public posts.
+            Public Tweets
           </p>
         )}
         {feed.length ? (
