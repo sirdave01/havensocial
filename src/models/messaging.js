@@ -223,7 +223,7 @@ export async function searchDirectMessageUsers(viewerId, rawQuery, limit = 20) {
 
 /** Return the current user's direct-message inbox. */
 
-export async function getDirectConversationInbox(userId, limit = 50) {
+export async function getDirectConversationInbox(userId, limit = 50, includeArchived = false) {
   const safeLimit = clampLimit(limit, 50);
 
   const result = await db.query(
@@ -236,6 +236,14 @@ export async function getDirectConversationInbox(userId, limit = 50) {
        profile.preferred_username AS other_username,
        profile.picture AS other_picture,
        mine.is_muted,
+       mine.is_pinned,
+       mine.is_archived,
+       EXISTS (
+         SELECT 1
+         FROM blocked_users b
+         WHERE b.blocker_id = mine.user_id
+           AND b.blocked_id = theirs.user_id
+       ) AS is_blocked_by_me,
        CASE
          WHEN latest.message_id IS NULL THEN 'Start a conversation'
          WHEN latest.is_deleted THEN 'This message was deleted.'
@@ -327,12 +335,13 @@ export async function getDirectConversationInbox(userId, limit = 50) {
          )
      ) unread ON TRUE
      WHERE mine.user_id = $1
-       AND mine.is_archived = FALSE
+       AND mine.is_deleted = FALSE
+       AND mine.is_archived = $3
        AND (SELECT COUNT(*) FROM conversation_participants all_members
             WHERE all_members.conversation_id = c.conversation_id) = 2
-     ORDER BY c.updated_at DESC, c.conversation_id DESC
+     ORDER BY mine.is_pinned DESC, c.updated_at DESC, c.conversation_id DESC
      LIMIT $2`,
-    [userId, safeLimit],
+    [userId, safeLimit, Boolean(includeArchived)],
   );
 
   return result.rows;
@@ -445,7 +454,8 @@ export async function getOrCreateDirectConversation(userId, recipientSub) {
 
         `UPDATE conversation_participants
 
-         SET is_archived = FALSE
+         SET is_archived = FALSE,
+             is_deleted = FALSE
 
          WHERE conversation_id = $1 AND user_id = $2`,
 
@@ -536,11 +546,18 @@ export async function getDirectConversationForUser(conversationId, userId) {
        other.bhid_sub AS other_sub,
 
        COALESCE(NULLIF(BTRIM(profile.name), ''), 'HavenSocial user') AS other_name,
-
        profile.preferred_username AS other_username,
-
        profile.picture AS other_picture,
-
+       mine.is_muted,
+       mine.is_pinned,
+       mine.is_archived,
+       mine.is_deleted,
+       EXISTS (
+         SELECT 1
+         FROM blocked_users b
+         WHERE b.blocker_id = $2
+           AND b.blocked_id = other.users_id
+       ) AS is_blocked_by_me,
        (other.app_status = 'ACTIVE' AND NOT EXISTS (
 
          SELECT 1 FROM blocked_users b
@@ -631,6 +648,12 @@ export async function getDirectConversationMessages(conversationId, userId, befo
        m.is_edited,
        m.is_deleted,
        m.is_forwarded,
+       EXISTS (
+         SELECT 1
+         FROM message_pins pin
+         WHERE pin.message_id = m.message_id
+           AND pin.user_id = $4
+       ) AS is_pinned,
        m.created_at,
        m.updated_at
      FROM messages m
@@ -640,7 +663,7 @@ export async function getDirectConversationMessages(conversationId, userId, befo
        AND ($2::bigint IS NULL OR m.message_id < $2::bigint)
      ORDER BY m.message_id DESC
      LIMIT $3`,
-    [conversation.conversation_id, safeBefore, safeLimit + 1],
+    [conversation.conversation_id, safeBefore, safeLimit + 1, userId],
   );
 
   const hasMore = result.rows.length > safeLimit;
@@ -1042,6 +1065,7 @@ export async function createDirectMessageLocation(
        JOIN users recipient_user ON recipient_user.users_id = recipient.user_id
        WHERE c.conversation_id = $1
          AND c.conversation_type = 'DIRECT'
+         AND mine.is_deleted = FALSE
          AND (SELECT COUNT(*) FROM conversation_participants member
               WHERE member.conversation_id = c.conversation_id) = 2
        LIMIT 1
@@ -1440,14 +1464,16 @@ export async function sendDirectMessage(conversationId, senderId, rawContent, ra
     await client.query(
       `UPDATE conversation_participants
        SET last_read_at = CURRENT_TIMESTAMP,
-           is_archived = FALSE
+           is_archived = FALSE,
+           is_deleted = FALSE
        WHERE conversation_id = $1
          AND user_id = $2`,
       [safeConversationId, senderId],
     );
     await client.query(
       `UPDATE conversation_participants
-       SET is_archived = FALSE
+       SET is_archived = FALSE,
+           is_deleted = FALSE
        WHERE conversation_id = $1
          AND user_id = $2`,
       [safeConversationId, recipientId],
@@ -1711,6 +1737,10 @@ export async function deleteDirectMessage(conversationId, messageId, userId) {
       [safeMessageId],
     );
     await client.query(
+      `DELETE FROM message_pins WHERE message_id = $1`,
+      [safeMessageId],
+    );
+    await client.query(
       `UPDATE conversations SET updated_at = CURRENT_TIMESTAMP WHERE conversation_id = $1`,
       [safeConversationId],
     );
@@ -1728,6 +1758,219 @@ export async function deleteDirectMessage(conversationId, messageId, userId) {
     return true;
   } catch (error) {
     try { await client.query('ROLLBACK'); } catch { /* preserve original error */ }
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+export async function updateDirectConversationPreference(
+  conversationId,
+  userId,
+  action,
+  enabled,
+) {
+  const safeConversationId = normalizeId(conversationId);
+  if (!safeConversationId) throw new Error('INVALID_CONVERSATION');
+  const client = await pool.connect();
+
+  try {
+    await client.query('BEGIN');
+    const membership = await client.query(
+      `SELECT theirs.user_id::text AS other_user_id
+       FROM conversations c
+       JOIN conversation_participants mine
+         ON mine.conversation_id = c.conversation_id
+        AND mine.user_id = $2
+       JOIN conversation_participants theirs
+         ON theirs.conversation_id = c.conversation_id
+        AND theirs.user_id <> $2
+       WHERE c.conversation_id = $1
+         AND c.conversation_type = 'DIRECT'
+         AND (SELECT COUNT(*) FROM conversation_participants member
+              WHERE member.conversation_id = c.conversation_id) = 2
+       LIMIT 1
+       FOR UPDATE OF mine`,
+      [safeConversationId, userId],
+    );
+    const otherUserId = membership.rows[0]?.other_user_id;
+    if (!otherUserId) throw new Error('CONVERSATION_NOT_FOUND');
+
+    if (action === 'block') {
+      if (enabled) {
+        await client.query(
+          `INSERT INTO blocked_users (blocker_id, blocked_id)
+           SELECT $1, $2
+           WHERE NOT EXISTS (
+             SELECT 1 FROM blocked_users
+             WHERE blocker_id = $1 AND blocked_id = $2
+           )
+           ON CONFLICT DO NOTHING`,
+          [userId, otherUserId],
+        );
+      } else {
+        await client.query(
+          `DELETE FROM blocked_users
+           WHERE blocker_id = $1 AND blocked_id = $2`,
+          [userId, otherUserId],
+        );
+      }
+    } else {
+      const columns = {
+        mute: 'is_muted',
+        pin: 'is_pinned',
+        archive: 'is_archived',
+        delete: 'is_deleted',
+      };
+      if (!Object.prototype.hasOwnProperty.call(columns, action)) {
+        throw new Error('INVALID_CONVERSATION_ACTION');
+      }
+      const column = columns[action];
+      await client.query(
+        `UPDATE conversation_participants
+         SET ${column} = $1
+         WHERE conversation_id = $2 AND user_id = $3`,
+        [Boolean(enabled), safeConversationId, userId],
+      );
+    }
+
+    await client.query('COMMIT');
+    return true;
+  } catch (error) {
+    try { await client.query('ROLLBACK'); } catch { /* preserve original */ }
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+export async function setDirectMessagePinned(conversationId, messageId, userId, pinned) {
+  const safeConversationId = normalizeId(conversationId);
+  const safeMessageId = normalizeId(messageId);
+  if (!safeConversationId || !safeMessageId) throw new Error('INVALID_MESSAGE');
+
+  if (pinned) {
+    const result = await db.query(
+      `INSERT INTO message_pins (message_id, user_id)
+       SELECT m.message_id, $3
+       FROM messages m
+       JOIN conversations c
+         ON c.conversation_id = m.conversation_id
+        AND c.conversation_type = 'DIRECT'
+       JOIN conversation_participants cp
+         ON cp.conversation_id = m.conversation_id
+        AND cp.user_id = $3
+       WHERE m.message_id = $1
+         AND m.conversation_id = $2
+         AND m.is_deleted = FALSE
+         AND (SELECT COUNT(*) FROM conversation_participants member
+              WHERE member.conversation_id = c.conversation_id) = 2
+       ON CONFLICT (message_id, user_id) DO NOTHING
+       RETURNING message_id::text AS message_id`,
+      [safeMessageId, safeConversationId, userId],
+    );
+    if (!result.rows[0]) {
+      const existing = await db.query(
+        `SELECT 1
+         FROM messages m
+        JOIN conversations c
+          ON c.conversation_id = m.conversation_id
+         AND c.conversation_type = 'DIRECT'
+         JOIN conversation_participants cp
+           ON cp.conversation_id = m.conversation_id
+          AND cp.user_id = $3
+         WHERE m.message_id = $1
+           AND m.conversation_id = $2
+           AND m.is_deleted = FALSE
+           AND (SELECT COUNT(*) FROM conversation_participants member
+                WHERE member.conversation_id = c.conversation_id) = 2`,
+        [safeMessageId, safeConversationId, userId],
+      );
+      if (!existing.rows[0]) throw new Error('MESSAGE_NOT_FOUND');
+    }
+  } else {
+    await db.query(
+      `DELETE FROM message_pins pin
+       USING messages m, conversation_participants cp, conversations c
+       WHERE pin.message_id = m.message_id
+         AND c.conversation_id = m.conversation_id
+         AND c.conversation_type = 'DIRECT'
+         AND cp.conversation_id = m.conversation_id
+         AND cp.user_id = $3
+         AND m.message_id = $1
+         AND m.conversation_id = $2
+         AND (SELECT COUNT(*) FROM conversation_participants member
+              WHERE member.conversation_id = c.conversation_id) = 2
+         AND pin.user_id = $3`,
+      [safeMessageId, safeConversationId, userId],
+    );
+  }
+  return Boolean(pinned);
+}
+
+export async function scheduleDirectMessage(conversationId, senderId, rawContent, scheduledAt) {
+  const safeConversationId = normalizeId(conversationId);
+  const content = String(rawContent ?? '').trim();
+  const date = scheduledAt instanceof Date ? scheduledAt : new Date(scheduledAt);
+  if (!safeConversationId) throw new Error('INVALID_CONVERSATION');
+  if (!content) throw new Error('EMPTY_MESSAGE');
+  if (content.includes('\0') || Array.from(content).length > 10000) {
+    throw new Error('INVALID_MESSAGE_CONTENT');
+  }
+  if (Number.isNaN(date.getTime()) || date.getTime() <= Date.now()) {
+    throw new Error('INVALID_SCHEDULE_TIME');
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const access = await client.query(
+      `SELECT recipient.user_id::text AS recipient_id,
+              sender_user.app_status AS sender_status,
+              recipient_user.app_status AS recipient_status,
+              EXISTS (
+                SELECT 1 FROM blocked_users b
+                WHERE (b.blocker_id = mine.user_id AND b.blocked_id = recipient.user_id)
+                   OR (b.blocker_id = recipient.user_id AND b.blocked_id = mine.user_id)
+              ) AS blocked
+       FROM conversations c
+       JOIN conversation_participants mine
+         ON mine.conversation_id = c.conversation_id
+        AND mine.user_id = $2
+       JOIN conversation_participants recipient
+         ON recipient.conversation_id = c.conversation_id
+        AND recipient.user_id <> $2
+       JOIN users sender_user
+         ON sender_user.users_id = mine.user_id
+       JOIN users recipient_user
+         ON recipient_user.users_id = recipient.user_id
+       WHERE c.conversation_id = $1
+         AND c.conversation_type = 'DIRECT'
+         AND (SELECT COUNT(*) FROM conversation_participants member
+              WHERE member.conversation_id = c.conversation_id) = 2
+       LIMIT 1
+       FOR UPDATE OF c`,
+      [safeConversationId, senderId],
+    );
+    const target = access.rows[0];
+    if (!target) throw new Error('CONVERSATION_NOT_FOUND');
+    if (target.blocked) throw new Error('MESSAGING_BLOCKED');
+    if (target.sender_status !== 'ACTIVE' || target.recipient_status !== 'ACTIVE') {
+      throw new Error('RECIPIENT_UNAVAILABLE');
+    }
+
+    const result = await client.query(
+      `INSERT INTO scheduled_direct_messages (
+         conversation_id, sender_id, content, scheduled_at
+       )
+       VALUES ($1, $2, $3, $4)
+       RETURNING scheduled_message_id::text AS scheduled_message_id, scheduled_at`,
+      [safeConversationId, senderId, content, date],
+    );
+    await client.query('COMMIT');
+    return result.rows[0];
+  } catch (error) {
+    try { await client.query('ROLLBACK'); } catch { /* preserve original */ }
     throw error;
   } finally {
     client.release();
@@ -1849,6 +2092,137 @@ export async function markDirectConversationRead(conversationId, userId, readThr
 
 
 
+export async function publishDueScheduledDirectMessages(limit = 100) {
+  const safeLimit = Math.min(Math.max(Number(limit) || 100, 1), 100);
+  const client = await pool.connect();
+  const notifications = [];
+  let published = 0;
+  let cancelled = 0;
+
+  try {
+    await client.query('BEGIN');
+    const due = await client.query(
+      `SELECT
+         scheduled.scheduled_message_id::text AS scheduled_message_id,
+         scheduled.conversation_id::text AS conversation_id,
+         scheduled.sender_id::text AS sender_id,
+         scheduled.content,
+         recipient.user_id::text AS recipient_id,
+         recipient.is_muted AS recipient_muted,
+         (sender_user.app_status = 'ACTIVE'
+           AND recipient_user.app_status = 'ACTIVE'
+           AND NOT EXISTS (
+             SELECT 1 FROM blocked_users b
+             WHERE (b.blocker_id = scheduled.sender_id AND b.blocked_id = recipient.user_id)
+                OR (b.blocker_id = recipient.user_id AND b.blocked_id = scheduled.sender_id)
+           )) AS can_send
+       FROM scheduled_direct_messages scheduled
+       JOIN conversations c
+         ON c.conversation_id = scheduled.conversation_id
+        AND c.conversation_type = 'DIRECT'
+       JOIN conversation_participants sender_state
+         ON sender_state.conversation_id = c.conversation_id
+        AND sender_state.user_id = scheduled.sender_id
+       JOIN users sender_user
+         ON sender_user.users_id = scheduled.sender_id
+       JOIN conversation_participants recipient
+         ON recipient.conversation_id = c.conversation_id
+        AND recipient.user_id <> scheduled.sender_id
+       JOIN users recipient_user
+         ON recipient_user.users_id = recipient.user_id
+       WHERE scheduled.sent_at IS NULL
+         AND scheduled.cancelled_at IS NULL
+         AND scheduled.scheduled_at <= CURRENT_TIMESTAMP
+       ORDER BY scheduled.scheduled_at, scheduled.scheduled_message_id
+       LIMIT $1
+       FOR UPDATE OF scheduled SKIP LOCKED`,
+      [safeLimit],
+    );
+
+    for (const item of due.rows) {
+      if (!item.can_send) {
+        await client.query(
+          `UPDATE scheduled_direct_messages
+           SET cancelled_at = CURRENT_TIMESTAMP
+           WHERE scheduled_message_id = $1`,
+          [item.scheduled_message_id],
+        );
+        cancelled += 1;
+        continue;
+      }
+
+      const inserted = await client.query(
+        `INSERT INTO messages (conversation_id, sender_id, content)
+         VALUES ($1, $2, $3)
+         RETURNING message_id::text AS message_id`,
+        [item.conversation_id, item.sender_id, item.content],
+      );
+      const messageId = inserted.rows[0].message_id;
+      await client.query(
+        `INSERT INTO message_receipts (message_id, user_id)
+         VALUES ($1, $2)
+         ON CONFLICT (message_id, user_id) DO NOTHING`,
+        [messageId, item.recipient_id],
+      );
+      await markDirectMessagesRead(
+        client,
+        item.conversation_id,
+        item.sender_id,
+        messageId,
+      );
+      await client.query(
+        `UPDATE conversations
+         SET updated_at = CURRENT_TIMESTAMP
+         WHERE conversation_id = $1`,
+        [item.conversation_id],
+      );
+      await client.query(
+        `UPDATE conversation_participants
+         SET is_archived = FALSE, is_deleted = FALSE
+         WHERE conversation_id = $1
+           AND user_id = ANY($2::bigint[])`,
+        [item.conversation_id, [item.sender_id, item.recipient_id]],
+      );
+      await client.query(
+        `UPDATE scheduled_direct_messages
+         SET sent_at = CURRENT_TIMESTAMP, delivered_message_id = $2
+         WHERE scheduled_message_id = $1`,
+        [item.scheduled_message_id, messageId],
+      );
+
+      if (!item.recipient_muted) {
+        const notification = await createMessageNotification(
+          client,
+          item.recipient_id,
+          item.sender_id,
+          item.conversation_id,
+          messageId,
+        );
+        if (notification) notifications.push(notification);
+      }
+      published += 1;
+    }
+
+    await client.query('COMMIT');
+  } catch (error) {
+    try { await client.query('ROLLBACK'); } catch { /* preserve original */ }
+    throw error;
+  } finally {
+    client.release();
+  }
+
+  await Promise.allSettled(notifications.map((notification) =>
+    dispatchNotificationPush(
+      notification,
+      String(notification.actor_id),
+      'message',
+      null,
+      String(notification.conversation_id),
+    ),
+  ));
+  return { published, cancelled };
+}
+
 /** Count unread direct messages for the navigation badge. */
 export async function getUnreadMessageCount(userId) {
   const result = await db.query(
@@ -1866,6 +2240,7 @@ export async function getUnreadMessageCount(userId) {
      WHERE m.sender_id <> $1
        AND m.is_deleted = FALSE
        AND cp.is_archived = FALSE
+       AND cp.is_deleted = FALSE
        AND (
          (receipt.message_id IS NOT NULL AND receipt.read_at IS NULL)
          OR (

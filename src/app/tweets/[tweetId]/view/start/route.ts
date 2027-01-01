@@ -67,6 +67,13 @@ export async function POST(
       });
     }
 
+    await connection.query(
+      `INSERT INTO tweet_impressions (tweet_id, viewer_id)
+       VALUES ($1, $2)
+       ON CONFLICT (tweet_id, viewer_id) DO NOTHING`,
+      [tweetId, user.users_id],
+    );
+
     const existingView = await connection.query(
       `SELECT 1
        FROM tweet_views

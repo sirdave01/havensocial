@@ -17,6 +17,7 @@ export const runtime = 'nodejs';
 type SearchParams = Promise<{
   q?: string | string[];
   error?: string | string[];
+  view?: string | string[];
 }>;
 
 type Recipient = {
@@ -77,9 +78,10 @@ export default async function MessagesPage({
   const params = await searchParams;
   const query = String(firstParam(params.q) ?? '').trim().slice(0, 80);
   const errorCode = firstParam(params.error) ?? '';
+  const archivedView = firstParam(params.view) === 'archived';
 
   const [conversations, recipients] = await Promise.all([
-    getDirectConversationInbox(user.users_id, 50) as Promise<InboxConversation[]>,
+    getDirectConversationInbox(user.users_id, 50, archivedView) as Promise<InboxConversation[]>,
     query.length >= 2
       ? searchDirectMessageUsers(user.users_id, query, 20) as Promise<Recipient[]>
       : Promise.resolve([] as Recipient[]),
@@ -117,6 +119,12 @@ export default async function MessagesPage({
           <p style={{ margin: '6px 0 0', color: 'var(--text-muted, #64748b)', fontSize: 13 }}>
             Your private conversations on HavenSocial.
           </p>
+          <Link
+            href={archivedView ? '/messages' : '/messages?view=archived'}
+            style={{ display: 'inline-block', marginTop: 10, fontSize: 13 }}
+          >
+            {archivedView ? 'Back to inbox' : 'Archived conversations'}
+          </Link>
         </header>
 
         <div style={{ padding: 16, borderBottom: '1px solid var(--border, #e5e7eb)' }}>
@@ -249,6 +257,7 @@ export default async function MessagesPage({
         <MessageConversationList
           initialConversations={conversations}
           viewerId={String(user.users_id)}
+          archivedView={archivedView}
         />
       </section>
     </main>

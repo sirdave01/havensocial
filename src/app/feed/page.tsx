@@ -8,6 +8,7 @@ import { requireLinkedUser } from '@/lib/linked-user';
 import {
   getHomeFeed,
   getFollowingFeed,
+  getUnseenFeed,
 } from '../../models/tweets.js';
 import ComposePost from '../components/ComposePost';
 import PostCard, { type Post } from '../components/PostCard';
@@ -22,10 +23,15 @@ function parsePage(value?: string) {
     : 1;
 }
 
-function feedPageHref(tab: string, page: number) {
+function feedPageHref(tab: string, page: number, catchUp = false, cursor?: string) {
   const params = new URLSearchParams();
   if (tab === 'following') params.set('tab', 'following');
-  if (page > 1) params.set('page', String(page));
+  if (catchUp) {
+    params.set('catchUp', '1');
+    if (cursor) params.set('catchUpCursor', cursor);
+  } else if (page > 1) {
+    params.set('page', String(page));
+  }
   const query = params.toString();
   return query ? `/feed?${query}` : '/feed';
 }
@@ -36,24 +42,47 @@ export default async function FeedPage({
   searchParams: Promise<{
     tab?: string;
     page?: string;
+    catchUp?: string;
+    catchUpCursor?: string;
     error?: string;
   }>;
 }) {
   const user = await requireLinkedUser();
-  const { tab, page: pageParam, error } = await searchParams;
+  const {
+    tab,
+    page: pageParam,
+    catchUp: catchUpParam,
+    catchUpCursor: rawCatchUpCursor,
+    error,
+  } = await searchParams;
   const activeTab = tab === 'following' ? 'following' : 'for-you';
+  const catchUp = catchUpParam === '1';
+  const catchUpCursor = rawCatchUpCursor && /^[a-f0-9]{32}$/.test(rawCatchUpCursor)
+    ? rawCatchUpCursor
+    : null;
   const page = parsePage(pageParam);
-  const offset = (page - 1) * PAGE_SIZE;
+  const offset = catchUp ? 0 : (page - 1) * PAGE_SIZE;
 
   const [feedRows, currentProfile] = await Promise.all([
-    activeTab === 'following'
-      ? getFollowingFeed(user.users_id, PAGE_SIZE + 1, offset)
-      : getHomeFeed(user.users_id, PAGE_SIZE + 1, offset),
+    catchUp
+      ? getUnseenFeed(
+        user.users_id,
+        PAGE_SIZE + 1,
+        offset,
+        activeTab === 'following',
+        catchUpCursor,
+      )
+      : activeTab === 'following'
+        ? getFollowingFeed(user.users_id, PAGE_SIZE + 1, offset)
+        : getHomeFeed(user.users_id, PAGE_SIZE + 1, offset),
     getCurrentBhidProfile(user.bhid_sub),
   ]);
 
   const hasNextPage = feedRows.length > PAGE_SIZE;
-  const feed = feedRows.slice(0, PAGE_SIZE) as Post[];
+  const feed = feedRows.slice(0, PAGE_SIZE) as (Post & { catch_up_cursor?: string })[];
+  const nextCatchUpCursor = catchUp && feed.length
+    ? feed[feed.length - 1].catch_up_cursor
+    : undefined;
 
   const profileSubjects = new Set<string>();
   for (const post of feed) {
@@ -105,7 +134,18 @@ export default async function FeedPage({
         </Link>
       </nav>
 
+      <div className="feed-page-actions">
+        <Link href={feedPageHref(activeTab, 1, !catchUp)}>
+          {catchUp ? 'Back to latest posts' : 'Catch up on unseen posts'}
+        </Link>
+      </div>
+
       <section className="feed" aria-label="Posts">
+        {catchUp && (
+          <p className="empty-feed">
+            Shuffled public posts you haven’t viewed yet. Older posts are included.
+          </p>
+        )}
         {feed.length ? (
           feed.map((post) => (
             <PostCard
@@ -125,22 +165,26 @@ export default async function FeedPage({
           ))
         ) : (
           <p className="empty-feed">
-            {page > 1 ? 'There are no more posts on this page.' : 'No posts yet.'}
+            {catchUp
+              ? 'You’re all caught up on unseen posts.'
+              : page > 1
+                ? 'There are no more posts on this page.'
+                : 'No posts yet.'}
           </p>
         )}
       </section>
 
-      {(page > 1 || hasNextPage) && (
+      {(catchUp ? hasNextPage : page > 1 || hasNextPage) && (
         <nav className="feed-pagination" aria-label="Feed pages">
-          {page > 1 && (
-            <Link href={feedPageHref(activeTab, page - 1)} rel="prev">
+          {!catchUp && page > 1 && (
+            <Link href={feedPageHref(activeTab, page - 1, catchUp)} rel="prev">
               Newer posts
             </Link>
           )}
-          <span>Page {page}</span>
+          {!catchUp && <span>Page {page}</span>}
           {hasNextPage && (
-            <Link href={feedPageHref(activeTab, page + 1)} rel="next">
-              Older posts
+            <Link href={feedPageHref(activeTab, page + 1, catchUp, nextCatchUpCursor)} rel="next">
+              {catchUp ? 'More unseen posts' : 'Older posts'}
             </Link>
           )}
         </nav>

@@ -7,6 +7,7 @@ HavenSocial is a social application for sharing posts and connecting with a comm
 
 - `npm run typecheck`
 - `npm run build`
+- Apply `infra/database/20270101_message_features.sql` to PostgreSQL before deploying the message-management and scheduled-message features. The existing `/api/cron/publish-scheduled` job also dispatches due scheduled messages.
 
 
 Bob device:

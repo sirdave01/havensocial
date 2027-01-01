@@ -10,6 +10,7 @@ import {
   getDirectConversationMessages,
   getDirectConversationMessagesAround,
   searchDirectConversationMessages,
+  scheduleDirectMessage,
   sendDirectMessage,
 } from '@/models/messaging.js';
 
@@ -213,6 +214,32 @@ export async function POST(
     );
   }
 
+  const scheduledAt = body.scheduledAt === undefined || body.scheduledAt === null || body.scheduledAt === ''
+    ? null
+    : typeof body.scheduledAt === 'string' && body.scheduledAt.length <= 64
+      ? new Date(body.scheduledAt)
+      : null;
+  if (body.scheduledAt !== undefined && body.scheduledAt !== null && body.scheduledAt !== '' && !scheduledAt) {
+    return NextResponse.json(
+      { message: 'Choose a valid date and time for this message.' },
+      { status: 400, headers: noStore },
+    );
+  }
+
+  if (scheduledAt && (!Number.isFinite(scheduledAt.getTime()) || scheduledAt.getTime() <= Date.now())) {
+    return NextResponse.json(
+      { message: 'The scheduled send time must be in the future.' },
+      { status: 400, headers: noStore },
+    );
+  }
+
+  if (scheduledAt && (rawAttachments.length > 0 || replyToMessageId)) {
+    return NextResponse.json(
+      { message: 'Scheduled messages currently support text only, and cannot be replies.' },
+      { status: 400, headers: noStore },
+    );
+  }
+
   if (!content.trim() && rawAttachments.length === 0) {
     return NextResponse.json(
       { message: 'Write a message or attach a file before sending.' },
@@ -224,6 +251,23 @@ export async function POST(
   const attachments = [];
 
   try {
+    if (scheduledAt) {
+      const scheduled = await scheduleDirectMessage(
+        conversationId,
+        user.users_id,
+        content,
+        scheduledAt,
+      );
+      return NextResponse.json(
+        {
+          scheduled: true,
+          scheduledAt: scheduled.scheduled_at,
+          message: 'Your message has been scheduled.',
+        },
+        { status: 201, headers: noStore },
+      );
+    }
+
     for (const raw of rawAttachments) {
       if (
         !raw ||
@@ -309,6 +353,12 @@ export async function POST(
       return NextResponse.json(
         { message: 'This message cannot be sent because one account has blocked the other.' },
         { status: 403, headers: noStore },
+      );
+    }
+    if (code === 'INVALID_SCHEDULE_TIME') {
+      return NextResponse.json(
+        { message: 'The scheduled send time must be in the future.' },
+        { status: 400, headers: noStore },
       );
     }
     if (code === 'RECIPIENT_UNAVAILABLE') {

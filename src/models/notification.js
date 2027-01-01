@@ -227,6 +227,7 @@ const createDueMessageReminders = async (limit = 100) => {
          ON recipient_state.conversation_id = n.conversation_id
         AND recipient_state.user_id = n.user_id
         AND recipient_state.is_archived = FALSE
+        AND recipient_state.is_deleted = FALSE
         AND recipient_state.is_muted = FALSE
        JOIN users recipient
          ON recipient.users_id = n.user_id
@@ -290,6 +291,7 @@ const createDueMessageReminders = async (limit = 100) => {
            ON recipient_state.conversation_id = n.conversation_id
           AND recipient_state.user_id = n.user_id
           AND recipient_state.is_archived = FALSE
+          AND recipient_state.is_deleted = FALSE
           AND recipient_state.is_muted = FALSE
          JOIN users recipient
            ON recipient.users_id = n.user_id

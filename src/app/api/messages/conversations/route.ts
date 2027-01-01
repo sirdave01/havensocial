@@ -8,11 +8,12 @@ import {
 
 export const runtime = 'nodejs';
 
-export async function GET() {
+export async function GET(request: Request) {
   const user = await getLinkedUser();
   if (!user) return NextResponse.json({ message: 'Unauthorized' }, { status: 401 });
   try {
-    const conversations = await getDirectConversationInbox(user.users_id);
+    const archived = new URL(request.url).searchParams.get('archived') === '1';
+    const conversations = await getDirectConversationInbox(user.users_id, 50, archived);
     return NextResponse.json({ conversations }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
     console.error('Direct-message inbox retrieval failed:', {

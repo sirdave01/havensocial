@@ -7,6 +7,7 @@ import {
   createFollowedPostNotifications,
   dispatchNotificationPush,
 } from '@/models/notification.js';
+import { publishDueScheduledDirectMessages } from '@/models/messaging.js';
 import {
   dispatchMentionNotifications,
   notifyPendingTweetMentions,
@@ -149,6 +150,7 @@ async function publishDuePosts(request: Request) {
   }
 
   // Deliver push only after the publishing transaction commits.
+  const scheduledMessages = await publishDueScheduledDirectMessages();
   const messageReminders = await createDueMessageReminders();
   const pushDispatches = [
     dispatchMentionNotifications(mentionNotifications),
@@ -196,6 +198,8 @@ async function publishDuePosts(request: Request) {
     mentionNotificationsCreated: mentionNotifications.length,
     followedPostNotificationsCreated: followedPostNotifications.length,
     messageRemindersCreated: messageReminders.length,
+    scheduledMessagesPublished: scheduledMessages.published,
+    scheduledMessagesCancelled: scheduledMessages.cancelled,
   });
 }
 
@@ -203,12 +207,12 @@ async function handleCron(request: Request) {
   try {
     return await publishDuePosts(request);
   } catch (error) {
-    console.error('Scheduled post publishing failed:', {
+    console.error('Scheduled content publishing failed:', {
       errorName: error instanceof Error ? error.name : 'NonError',
     });
 
     return jsonResponse(
-      { message: 'Scheduled posts could not be published.' },
+      { message: 'Scheduled content could not be published.' },
       500,
     );
   }

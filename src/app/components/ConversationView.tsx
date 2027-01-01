@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import {
   ChevronDown,
+  CalendarClock,
   FileText,
   Forward as ForwardIcon,
   Pencil,
@@ -14,6 +15,7 @@ import {
   Navigation,
   Pause,
   Paperclip,
+  Pin,
   Play,
   Reply,
   Search,
@@ -86,6 +88,7 @@ type MessageItem = {
   is_edited: boolean;
   is_deleted: boolean;
   is_forwarded?: boolean;
+  is_pinned?: boolean;
   created_at: string | Date;
   updated_at: string | Date;
   receipt_delivered_at?: string | Date | null;
@@ -141,6 +144,8 @@ type UploadUrlResponse = {
 type MessagePostResponse = {
   message?: MessageItem | string;
   messageText?: string;
+  scheduled?: boolean;
+  scheduledAt?: string;
 };
 
 type MessageSearchResult = {
@@ -594,6 +599,9 @@ export default function ConversationView({
   const [messages, setMessages] = useState(initialMessages);
   const [hasMore, setHasMore] = useState(initialHasMore);
   const [content, setContent] = useState('');
+  const [scheduleMessage, setScheduleMessage] = useState(false);
+  const [scheduledLocal, setScheduledLocal] = useState('');
+  const [successNotice, setSuccessNotice] = useState('');
   const [pendingFiles, setPendingFiles] = useState<PendingAttachment[]>([]);
   const [sending, setSending] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -609,6 +617,7 @@ export default function ConversationView({
   const [selectedMessageId, setSelectedMessageId] = useState<string | null>(null);
   const [openMessageMenuId, setOpenMessageMenuId] = useState<string | null>(null);
   const [reactionBusyMessageId, setReactionBusyMessageId] = useState<string | null>(null);
+  const [pinningMessageId, setPinningMessageId] = useState<string | null>(null);
   const [forwardingMessage, setForwardingMessage] = useState<MessageItem | null>(null);
   const [forwardRecipientQuery, setForwardRecipientQuery] = useState('');
   const [forwardRecipients, setForwardRecipients] = useState<ForwardRecipient[]>([]);
@@ -838,6 +847,7 @@ export default function ConversationView({
       if (!response.ok || !Array.isArray(payload?.reactions)) {
         throw new Error(payload?.message || 'Your reaction could not be saved.');
       }
+
       setMessages((current) => current.map((item) => (
         item.message_id === message.message_id ? { ...item, reactions: payload.reactions } : item
       )));
@@ -847,6 +857,39 @@ export default function ConversationView({
       setError(caught instanceof Error ? caught.message : 'Your reaction could not be saved.');
     } finally {
       setReactionBusyMessageId(null);
+    }
+  }
+
+  async function toggleMessagePin(message: MessageItem) {
+    if (pinningMessageId) return;
+    setPinningMessageId(message.message_id);
+    setError('');
+    try {
+      const response = await fetch(
+        `/api/messages/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(message.message_id)}/pin`,
+        {
+          method: 'PATCH',
+          credentials: 'same-origin',
+          cache: 'no-store',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pinned: !message.is_pinned }),
+        },
+      );
+      const payload = await readJson<{ pinned?: boolean; message?: string }>(response);
+      if (!response.ok || typeof payload?.pinned !== 'boolean') {
+        throw new Error(payload?.message || 'This message could not be pinned.');
+      }
+      setMessages((current) => current.map((item) => (
+        item.message_id === message.message_id
+          ? { ...item, is_pinned: payload.pinned }
+          : item
+      )));
+      setOpenMessageMenuId(null);
+      setSelectedMessageId(null);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'This message could not be pinned.');
+    } finally {
+      setPinningMessageId(null);
     }
   }
 
@@ -1589,10 +1632,26 @@ export default function ConversationView({
     event.preventDefault();
     const trimmed = content.trim();
     if ((!trimmed && pendingFiles.length === 0) || sending || isRecording || requestingMicrophone || !participant.can_send) return;
+    const scheduledDate = scheduleMessage && scheduledLocal
+      ? new Date(scheduledLocal)
+      : null;
+    if (scheduleMessage && (
+      !scheduledDate ||
+      Number.isNaN(scheduledDate.getTime()) ||
+      scheduledDate.getTime() <= Date.now()
+    )) {
+      setError('Choose a future date and time to schedule this message.');
+      return;
+    }
+    if (scheduleMessage && (pendingFiles.length > 0 || replyingTo)) {
+      setError('Scheduled messages currently support text only, and cannot be replies.');
+      return;
+    }
 
     stopTyping();
     setSending(true);
     setError('');
+    setSuccessNotice('');
     const hasUploads = pendingFiles.length > 0;
     let uploadActivityInterval: number | null = null;
     if (hasUploads) {
@@ -1634,10 +1693,23 @@ export default function ConversationView({
           credentials: 'same-origin',
           cache: 'no-store',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ content: trimmed, attachments, replyToMessageId: replyingTo?.message_id ?? null }),
+          body: JSON.stringify({
+            content: trimmed,
+            attachments,
+            replyToMessageId: replyingTo?.message_id ?? null,
+            scheduledAt: scheduledDate?.toISOString() ?? null,
+          }),
         },
       );
       const payload = await readJson<MessagePostResponse>(response);
+      if (response.ok && payload?.scheduled) {
+        setContent('');
+        setReplyingTo(null);
+        setScheduleMessage(false);
+        setScheduledLocal('');
+        setSuccessNotice('Your message is scheduled and will be sent automatically.');
+        return;
+      }
       if (
         !response.ok ||
         !payload?.message ||
@@ -2144,6 +2216,13 @@ export default function ConversationView({
 
           const messageActionButtons = (
             <div className="message-action-buttons">
+              <button
+                type="button"
+                onClick={(event) => { event.stopPropagation(); void toggleMessagePin(message); }}
+                disabled={pinningMessageId === message.message_id}
+              >
+                <Pin size={15} aria-hidden="true" /> {message.is_pinned ? 'Unpin' : 'Pin'}
+              </button>
               <button type="button" onClick={(event) => { event.stopPropagation(); beginReply(message); }}>
                 <Reply size={15} aria-hidden="true" /> Reply
               </button>
@@ -2223,6 +2302,12 @@ export default function ConversationView({
                 {!message.is_deleted && message.is_forwarded && (
                   <small style={{ display: 'flex', alignItems: 'center', gap: 5, marginBottom: 6, opacity: 0.78, fontStyle: 'italic' }}>
                     <ForwardIcon size={12} aria-hidden="true" /> Forwarded
+                  </small>
+                )}
+
+                {!message.is_deleted && message.is_pinned && (
+                  <small style={{ display: 'flex', alignItems: 'center', gap: 5, marginBottom: 6, opacity: 0.85 }}>
+                    <Pin size={12} aria-hidden="true" /> Pinned for you
                   </small>
                 )}
 
@@ -2620,6 +2705,28 @@ export default function ConversationView({
           </section>
         ) : (
           <>
+            {scheduleMessage && (
+              <label style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, fontSize: 12 }}>
+                <CalendarClock size={16} aria-hidden="true" />
+                Send at
+                <input
+                  type="datetime-local"
+                  value={scheduledLocal}
+                  min={new Date(Date.now() - new Date().getTimezoneOffset() * 60_000).toISOString().slice(0, 16)}
+                  onChange={(event) => setScheduledLocal(event.target.value)}
+                  aria-label="Scheduled message date and time"
+                  required
+                  disabled={sending}
+                />
+                <button
+                  type="button"
+                  onClick={() => { setScheduleMessage(false); setScheduledLocal(''); }}
+                  disabled={sending}
+                >
+                  Cancel schedule
+                </button>
+              </label>
+            )}
             {replyingTo && (
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, padding: '9px 11px', borderRadius: 10, borderLeft: '3px solid #60A5FA', background: 'var(--surface-secondary, rgba(148,163,184,.1))' }}>
                 <div style={{ minWidth: 0 }}>
@@ -2887,12 +2994,43 @@ export default function ConversationView({
                   <Mic aria-hidden="true" size={19} />
                 </button>
 
+                {hasDraft && pendingFiles.length === 0 && !replyingTo && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setScheduleMessage((current) => !current);
+                      setScheduledLocal('');
+                      setError('');
+                      setSuccessNotice('');
+                    }}
+                    disabled={!participant.can_send || sending || isRecording || requestingMicrophone}
+                    aria-label={scheduleMessage ? 'Send message immediately' : 'Schedule message'}
+                    title={scheduleMessage ? 'Send immediately' : 'Schedule message'}
+                    style={{
+                      width: 42,
+                      minWidth: 42,
+                      height: 42,
+                      minHeight: 42,
+                      padding: 0,
+                      display: 'grid',
+                      placeItems: 'center',
+                      borderRadius: 12,
+                      background: scheduleMessage ? '#e0e7ff' : 'var(--surface-secondary, #1e293b)',
+                      color: scheduleMessage ? '#1d4ed8' : 'var(--text, #f1f5f9)',
+                      border: '1px solid var(--border, #334155)',
+                      boxShadow: 'none',
+                    }}
+                  >
+                    <CalendarClock aria-hidden="true" size={18} />
+                  </button>
+                )}
+
                 {hasDraft && (
                 <button
                   type="submit"
                   disabled={!canSubmit}
-                  aria-label={sending ? 'Sending message' : 'Send message'}
-                  title={sending ? 'Sending message' : 'Send message'}
+                  aria-label={sending ? (scheduleMessage ? 'Scheduling message' : 'Sending message') : (scheduleMessage ? 'Schedule message' : 'Send message')}
+                  title={sending ? (scheduleMessage ? 'Scheduling message' : 'Sending message') : (scheduleMessage ? 'Schedule message' : 'Send message')}
                   style={{
                     minWidth: 42,
                     width: 42,
@@ -2914,7 +3052,7 @@ export default function ConversationView({
                   }}
                 >
                   <Send aria-hidden="true" size={16} />
-                  <span className="visually-hidden">{sending ? 'Sending message…' : 'Send message'}</span>
+                  <span className="visually-hidden">{sending ? (scheduleMessage ? 'Scheduling message…' : 'Sending message…') : (scheduleMessage ? 'Schedule message' : 'Send message')}</span>
                 </button>
                 )}
             </div>
@@ -2929,6 +3067,11 @@ export default function ConversationView({
       {error && (
         <p role="alert" style={{ padding: '0 12px 12px', margin: 0 }}>
           {error}
+        </p>
+      )}
+      {successNotice && (
+        <p role="status" style={{ padding: '0 12px 10px', margin: 0, color: '#16a34a', fontSize: 13 }}>
+          {successNotice}
         </p>
       )}
       {forwardNotice && (

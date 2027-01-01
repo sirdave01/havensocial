@@ -14,6 +14,9 @@ export type InboxConversation = {
   other_username: string | null;
   other_picture: string | null;
   is_muted: boolean;
+  is_pinned: boolean;
+  is_archived: boolean;
+  is_blocked_by_me: boolean;
   last_message_content: string;
   last_message_id: string | null;
   last_message_at: string | Date | null;
@@ -59,12 +62,16 @@ function initials(name: string) {
 export default function MessageConversationList({
   initialConversations,
   viewerId,
+  archivedView,
 }: {
   initialConversations: InboxConversation[];
   viewerId: string;
+  archivedView: boolean;
 }) {
   const [conversations, setConversations] = useState(initialConversations);
   const [refreshError, setRefreshError] = useState('');
+  const [actionError, setActionError] = useState('');
+  const [busyConversationId, setBusyConversationId] = useState<string | null>(null);
 
   useEffect(() => {
     setConversations(initialConversations);
@@ -81,12 +88,15 @@ export default function MessageConversationList({
       activeRequest = new AbortController();
 
       try {
-        const response = await fetch('/api/messages/conversations', {
+        const response = await fetch(
+          archivedView ? '/api/messages/conversations?archived=1' : '/api/messages/conversations',
+          {
           credentials: 'same-origin',
           cache: 'no-store',
           headers: { Accept: 'application/json' },
           signal: activeRequest.signal,
-        });
+          },
+        );
         const payload = await response.json() as InboxResponse;
         if (!response.ok) {
           throw new Error(payload.message || 'Your conversations could not be refreshed.');
@@ -130,15 +140,66 @@ export default function MessageConversationList({
       window.removeEventListener('havensocial:messages-updated', refreshConversations);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, []);
+  }, [archivedView]);
+
+  async function updateConversation(
+    conversation: InboxConversation,
+    action: 'mute' | 'pin' | 'archive' | 'delete' | 'block',
+    enabled: boolean,
+  ) {
+    if (busyConversationId) return;
+    if (action === 'delete' && !window.confirm('Delete this conversation from your inbox?')) return;
+    if (action === 'block' && enabled && !window.confirm(`Block ${conversation.other_name}? They will no longer be able to message you.`)) return;
+    setBusyConversationId(conversation.conversation_id);
+    setActionError('');
+    try {
+      const response = await fetch(
+        `/api/messages/conversations/${encodeURIComponent(conversation.conversation_id)}/settings`,
+        {
+          method: 'PATCH',
+          credentials: 'same-origin',
+          cache: 'no-store',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action, enabled }),
+        },
+      );
+      const payload = await response.json() as { message?: string };
+      if (!response.ok) throw new Error(payload.message || 'This conversation setting could not be saved.');
+
+      if (action === 'archive' || action === 'delete') {
+        setConversations((items) => items.filter(
+          (item) => item.conversation_id !== conversation.conversation_id,
+        ));
+      } else {
+        setConversations((items) => items
+          .map((item) => item.conversation_id !== conversation.conversation_id
+            ? item
+            : action === 'mute'
+              ? { ...item, is_muted: enabled }
+              : action === 'pin'
+                ? { ...item, is_pinned: enabled }
+                : { ...item, is_blocked_by_me: enabled })
+          .sort((a, b) => Number(b.is_pinned) - Number(a.is_pinned)));
+      }
+      window.dispatchEvent(new Event('havensocial:messages-updated'));
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : 'This conversation setting could not be saved.');
+    } finally {
+      setBusyConversationId(null);
+    }
+  }
 
   if (conversations.length === 0) {
     return (
       <div style={{ padding: '42px 20px', textAlign: 'center' }}>
         <div style={{ fontSize: 32, marginBottom: 10 }} aria-hidden="true">✉️</div>
-        <h2 style={{ margin: 0, fontSize: 17 }}>No conversations yet</h2>
+        <h2 style={{ margin: 0, fontSize: 17 }}>
+          {archivedView ? 'No archived conversations' : 'No conversations yet'}
+        </h2>
         <p style={{ color: 'var(--text-muted, #64748b)', fontSize: 13, margin: '7px 0 0' }}>
-          Search for someone above to start a private conversation.
+          {archivedView
+            ? 'Conversations you archive will appear here.'
+            : 'Search for someone above to start a private conversation.'}
         </p>
         {refreshError && <p role="status" style={{ fontSize: 12 }}>{refreshError}</p>}
       </div>
@@ -152,6 +213,11 @@ export default function MessageConversationList({
           {refreshError} Showing the latest available conversations.
         </p>
       )}
+      {actionError && (
+        <p role="alert" style={{ margin: 0, padding: '8px 16px', color: '#dc2626', fontSize: 12 }}>
+          {actionError}
+        </p>
+      )}
       {conversations.map((conversation) => {
         const unreadCount = Number(conversation.unread_count) || 0;
         const isOwnLastMessage =
@@ -159,21 +225,22 @@ export default function MessageConversationList({
         const preview = conversation.last_message_content || 'Start a conversation';
 
         return (
-          <Link
+          <div
             key={conversation.conversation_id}
-            href={`/messages/${encodeURIComponent(conversation.conversation_id)}`}
             style={{
               display: 'flex',
               alignItems: 'center',
-              gap: 12,
-              padding: '13px 16px',
+              gap: 8,
+              padding: '8px 12px',
               borderBottom: '1px solid var(--border, #e5e7eb)',
-              color: 'inherit',
-              textDecoration: 'none',
               background: unreadCount > 0
                 ? 'var(--notification-unread-background, rgba(37,99,235,.045))'
                 : 'transparent',
             }}
+          >
+          <Link
+            href={`/messages/${encodeURIComponent(conversation.conversation_id)}`}
+            style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0, flex: 1, padding: '5px 4px', color: 'inherit', textDecoration: 'none' }}
           >
             <div
               aria-hidden="true"
@@ -206,6 +273,7 @@ export default function MessageConversationList({
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
                 <strong style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 14 }}>
                   {conversation.other_name}
+                  {conversation.is_pinned ? ' · Pinned' : ''}
                   {conversation.other_username ? (
                     <span style={{ marginLeft: 5, color: 'var(--text-muted, #64748b)', fontWeight: 400, fontSize: 12 }}>
                       @{conversation.other_username}
@@ -246,6 +314,42 @@ export default function MessageConversationList({
               </div>
             </div>
           </Link>
+          <select
+            aria-label={`Options for ${conversation.other_name}`}
+            value=""
+            disabled={busyConversationId === conversation.conversation_id}
+            onChange={(event) => {
+              const action = event.target.value as 'pin' | 'mute' | 'archive' | 'block' | 'delete';
+              if (!action) return;
+              const enabled = action === 'pin'
+                ? !conversation.is_pinned
+                : action === 'mute'
+                  ? !conversation.is_muted
+                  : action === 'archive'
+                    ? !archivedView
+                    : action === 'block'
+                      ? !conversation.is_blocked_by_me
+                      : true;
+              void updateConversation(conversation, action, enabled);
+            }}
+            style={{
+              flex: '0 0 auto',
+              maxWidth: 132,
+              minHeight: 36,
+              borderRadius: 8,
+              border: '1px solid var(--border, #cbd5e1)',
+              background: 'var(--surface, transparent)',
+              color: 'inherit',
+            }}
+          >
+            <option value="">Options…</option>
+            <option value="pin">{conversation.is_pinned ? 'Unpin conversation' : 'Pin conversation'}</option>
+            <option value="mute">{conversation.is_muted ? 'Unmute' : 'Mute'}</option>
+            <option value="archive">{archivedView ? 'Move to inbox' : 'Archive'}</option>
+            <option value="block">{conversation.is_blocked_by_me ? 'Unblock account' : 'Block account'}</option>
+            <option value="delete">Delete conversation</option>
+          </select>
+          </div>
         );
       })}
     </>
