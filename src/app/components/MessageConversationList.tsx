@@ -409,8 +409,8 @@ export default function MessageConversationList({
                 padding: 5,
                 border: '1px solid var(--border, #cbd5e1)',
                 borderRadius: 10,
-                background: 'var(--surface, #fff)',
-                color: 'var(--foreground, #0f172a)',
+                background: 'var(--surface, #111827)',
+                color: 'var(--text, #f1f5f9)',
                 boxShadow: '0 8px 24px rgba(0,0,0,.18)',
               }}
             >

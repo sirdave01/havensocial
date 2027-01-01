@@ -2019,8 +2019,8 @@ export default function ConversationView({
       style={{
         width: '100%',
         maxWidth: 820,
-        height: 'calc(100dvh - 240px)',
-        minHeight: 360,
+        height: 'calc(100dvh - 150px)',
+        minHeight: 'min(420px, calc(100dvh - 150px))',
         maxHeight: 960,
         margin: '0 auto',
         padding: 0,
@@ -3291,7 +3291,7 @@ export default function ConversationView({
           .mobile-message-actions { display: none; }
         }
         @media (max-width: 699px) {
-          .conversation-shell { height: calc(100dvh - 170px) !important; min-height: 340px; max-height: none; }
+          .conversation-shell { height: calc(100dvh - 150px) !important; min-height: min(420px, calc(100dvh - 150px)); max-height: none; }
           .search-button-label { display: none; }
           .desktop-actions-trigger, .desktop-message-menu { display: none !important; }
           .message-bubble { max-width: min(94%, 560px) !important; }

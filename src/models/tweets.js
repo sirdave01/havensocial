@@ -542,15 +542,16 @@ export const getScheduledTweets = async (
 // ==================== SHARED FEED BUILDER ====================
 
 /**
- * @param {string | null} [afterShuffleKey=null]
+ * @param {string | null} [afterShuffleCursor=null]
+ * @param {string | null} [shuffleSeed=null]
  */
 const getFeed = async (
   viewerId,
   limit = 20,
   offset = 0,
   followingOnly = false,
-  unseenOnly = false,
-  afterShuffleKey = null,
+  shuffledPublicOnly = false,
+  afterShuffleCursor = null,
   shuffleSeed = null,
 ) => {
   const safeLimit = Math.min(
@@ -629,7 +630,7 @@ const getFeed = async (
       feed_items.*,
       CASE WHEN $5::boolean THEN md5(
         CONCAT_WS(':', feed_items.tweet_id::text, $1::bigint, $7::text)
-      ) END AS catch_up_cursor,
+      ) END AS shuffle_cursor,
 
       reply_parent_author.bhid_sub AS reply_to_author_sub,
       reply_parent_profile.preferred_username AS reply_to_author_username,
@@ -707,10 +708,6 @@ const getFeed = async (
         NOT $5::boolean
         OR (
           NOT feed_items.is_reshare
-          AND feed_items.user_id <> $1
-          AND ($6::text IS NULL OR md5(
-            CONCAT_WS(':', feed_items.tweet_id::text, $1::bigint, $7::text)
-          ) > $6)
           AND feed_items.visibility = 'PUBLIC'
           AND NOT EXISTS (
             SELECT 1
@@ -718,19 +715,9 @@ const getFeed = async (
             WHERE (b.blocker_id = $1 AND b.blocked_id = feed_items.user_id)
                OR (b.blocker_id = feed_items.user_id AND b.blocked_id = $1)
           )
-          AND NOT EXISTS (
-            SELECT 1
-            FROM tweet_impressions impression
-            WHERE impression.tweet_id = feed_items.tweet_id
-              AND impression.viewer_id = $1
-          )
-          AND NOT EXISTS (
-            SELECT 1
-            FROM tweet_views seen
-            WHERE seen.tweet_id = feed_items.tweet_id
-              AND seen.user_id = $1
-              AND seen.qualification_status = 'QUALIFIED'
-          )
+          AND ($6::text IS NULL OR md5(
+            CONCAT_WS(':', feed_items.tweet_id::text, $1::bigint, $7::text)
+          ) > $6)
         )
       )
 
@@ -753,8 +740,8 @@ const getFeed = async (
     safeLimit,
     safeOffset,
     followingOnly,
-    unseenOnly,
-    afterShuffleKey,
+    shuffledPublicOnly,
+    afterShuffleCursor,
     shuffleSeed,
   ]);
 
@@ -776,17 +763,17 @@ const getFollowingFeed = (
 ) => getFeed(viewerId, limit, offset, true);
 
 /**
- * @param {string | null} [afterShuffleKey=null]
+ * @param {string | null} [afterShuffleCursor=null]
  * @param {string | null} [shuffleSeed=null]
  */
-const getUnseenFeed = (
+const getShuffledPublicFeed = (
   viewerId,
   limit = 20,
   offset = 0,
   followingOnly = false,
-  afterShuffleKey = null,
+  afterShuffleCursor = null,
   shuffleSeed = null,
-) => getFeed(viewerId, limit, offset, followingOnly, true, afterShuffleKey, shuffleSeed);
+) => getFeed(viewerId, limit, offset, followingOnly, true, afterShuffleCursor, shuffleSeed);
 
 // ==================== DELETE TWEET (SOFT) ====================
 
@@ -891,7 +878,7 @@ export {
   getHomeFeed,
   deleteTweet,
   getFollowingFeed,
-  getUnseenFeed,
+  getShuffledPublicFeed,
   getScheduledTweets,
   updateTweet,
 };

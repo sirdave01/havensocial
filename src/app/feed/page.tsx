@@ -8,7 +8,7 @@ import {
 import { requireLinkedUser } from '@/lib/linked-user';
 import {
   getFollowingFeed,
-  getUnseenFeed,
+  getShuffledPublicFeed,
 } from '../../models/tweets.js';
 import ComposePost from '../components/ComposePost';
 import PostCard, { type Post } from '../components/PostCard';
@@ -70,7 +70,7 @@ export default async function FeedPage({
   const [feedRows, currentProfile] = await Promise.all([
     activeTab === 'following'
       ? getFollowingFeed(user.users_id, PAGE_SIZE + 1, offset)
-      : getUnseenFeed(
+      : getShuffledPublicFeed(
         user.users_id,
         PAGE_SIZE + 1,
         0,
@@ -82,9 +82,9 @@ export default async function FeedPage({
   ]);
 
   const hasNextPage = feedRows.length > PAGE_SIZE;
-  const feed = feedRows.slice(0, PAGE_SIZE) as (Post & { catch_up_cursor?: string })[];
+  const feed = feedRows.slice(0, PAGE_SIZE) as (Post & { shuffle_cursor?: string })[];
   const nextShuffleCursor = activeTab === 'for-you' && feed.length
-    ? feed[feed.length - 1].catch_up_cursor
+    ? feed[feed.length - 1].shuffle_cursor
     : undefined;
 
   const profileSubjects = new Set<string>();
@@ -140,7 +140,7 @@ export default async function FeedPage({
       <section className="feed" aria-label="Posts">
         {activeTab === 'for-you' && (
           <p className="empty-feed">
-            A shuffled mix of public posts you haven’t viewed yet, including older posts.
+            A shuffled mix of recent and older public posts.
           </p>
         )}
         {feed.length ? (
@@ -163,7 +163,7 @@ export default async function FeedPage({
         ) : (
           <p className="empty-feed">
             {activeTab === 'for-you'
-              ? 'You’re all caught up on unseen posts.'
+              ? 'No public posts are available right now.'
               : page > 1
                 ? 'There are no more posts on this page.'
                 : 'No posts yet.'}
@@ -184,7 +184,7 @@ export default async function FeedPage({
               href={feedPageHref(activeTab, page + 1, shuffleSeed, nextShuffleCursor)}
               rel="next"
             >
-              {activeTab === 'for-you' ? 'More unseen posts' : 'Older posts'}
+              {activeTab === 'for-you' ? 'More public posts' : 'Older posts'}
             </Link>
           )}
         </nav>
