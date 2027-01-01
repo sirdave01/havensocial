@@ -627,7 +627,7 @@ const getFeed = async (
     SELECT
       feed_items.*,
       CASE WHEN $5::boolean THEN md5(
-        CONCAT_WS(':', feed_items.tweet_id::text, $1::text)
+        CONCAT_WS(':', feed_items.tweet_id::text, $1::bigint)
       ) END AS catch_up_cursor,
 
       reply_parent_author.bhid_sub AS reply_to_author_sub,
@@ -708,7 +708,7 @@ const getFeed = async (
           NOT feed_items.is_reshare
           AND feed_items.user_id <> $1
           AND ($6::text IS NULL OR md5(
-            CONCAT_WS(':', feed_items.tweet_id::text, $1::text)
+            CONCAT_WS(':', feed_items.tweet_id::text, $1::bigint)
           ) > $6)
           AND feed_items.visibility = 'PUBLIC'
           AND NOT EXISTS (
@@ -735,7 +735,7 @@ const getFeed = async (
 
     ORDER BY
       CASE WHEN $5::boolean THEN md5(
-        CONCAT_WS(':', feed_items.tweet_id::text, $1::text)
+        CONCAT_WS(':', feed_items.tweet_id::text, $1::bigint)
       ) END ASC,
       CASE WHEN NOT $5::boolean THEN feed_items.feed_created_at END DESC,
       CASE WHEN NOT $5::boolean THEN feed_items.is_reshare END DESC,
