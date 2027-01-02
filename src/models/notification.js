@@ -31,6 +31,7 @@ const getUnreadNotificationCount = async (userId, client = null) => {
  * @param {number|string|null} [tweetId]
  * @param {number|string|null} [conversationId]
  * @param {number|null} [badgeCount]
+ * @param {string|null} [callReference]
  */
 const dispatchNotificationPush = async (
   notification,
@@ -39,6 +40,7 @@ const dispatchNotificationPush = async (
   tweetId = null,
   conversationId = null,
   badgeCount = null,
+  callReference = null,
 ) => {
   if (!notification) return { delivered: 0, skipped: true };
 
@@ -50,6 +52,7 @@ const dispatchNotificationPush = async (
     conversationId,
     notificationId: notification.notifications_id,
     badgeCount,
+    callReference,
   });
 };
 
@@ -411,10 +414,12 @@ const getNotifications = async (userId, limit = 20) => {
     SELECT
       n.*,
       u.bhid_sub AS actor_sub,
-      t.content AS tweet_content
+      t.content AS tweet_content,
+      cs.call_reference::text AS call_reference
     FROM notifications n
     LEFT JOIN users u ON n.actor_id = u.users_id
     LEFT JOIN tweets t ON n.tweet_id = t.tweet_id
+    LEFT JOIN call_sessions cs ON cs.call_session_id = n.call_session_id
     WHERE n.user_id = $1
     ORDER BY n.created_at DESC, n.notifications_id DESC
     LIMIT $2;

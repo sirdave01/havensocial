@@ -19,6 +19,7 @@ export type NotificationListItem = {
   type: string;
   tweetId: string | null;
   conversationId: string | null;
+  callReference: string | null;
   tweetContent: string | null;
   read: boolean;
   createdAt: string;
@@ -45,6 +46,9 @@ function notificationMessage(type: string) {
       return 'sent you a message.';
     case 'message_reminder':
       return 'reminded you about unread messages.';
+    case 'call':
+    case 'call_invitation':
+      return 'is calling you.';
     default:
       return 'sent you a notification.';
   }
@@ -308,6 +312,10 @@ export default function NotificationList({
                     >
                       Open conversation
                     </Link>
+                  </p>
+                ) : ['call', 'call_invitation', 'missed_call'].includes(notification.type.toLowerCase()) ? (
+                  <p>
+                    <Link href="/calls">View call history</Link>
                   </p>
                 ) : notification.tweetId ? (
                   <p>

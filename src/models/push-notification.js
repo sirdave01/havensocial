@@ -38,6 +38,7 @@ function buildNotification(
   notificationId,
   conversationId = null,
   badgeCount = null,
+  callReference = null,
 ) {
   const name = actorName || 'Someone';
   const normalizedType = String(type || '').toLowerCase();
@@ -67,6 +68,10 @@ function buildNotification(
   } else if (normalizedType === 'message') {
     // Never put private message contents in push payloads.
     body = `${name} sent you a message.`;
+  } else if (normalizedType === 'call_invitation') {
+    body = `${name} is calling you.`;
+  } else if (normalizedType === 'missed_call') {
+    body = `You missed a call from ${name}.`;
   } else {
     body = `${name} sent you a notification.`;
   }
@@ -78,6 +83,10 @@ function buildNotification(
     conversationId != null
   ) {
     url = `/messages/${encodeURIComponent(String(conversationId))}`;
+  } else if (
+    ['call_invitation', 'missed_call', 'call'].includes(normalizedType)
+  ) {
+    url = '/calls';
   } else if (normalizedType === 'follow' && actorSub) {
     url = `/profile/${encodeURIComponent(actorSub)}`;
   } else if (tweetId != null) {
@@ -116,6 +125,7 @@ export async function sendUserPushNotification({
   conversationId = null,
   notificationId,
   badgeCount = null,
+  callReference = null,
 }) {
   try {
     if (!configureWebPush()) {
@@ -185,6 +195,7 @@ export async function sendUserPushNotification({
         notificationId,
         conversationId,
         authoritativeBadgeCount,
+        callReference,
       ),
     );
 

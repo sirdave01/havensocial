@@ -3,8 +3,10 @@ import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
 
 import './globals.css';
+import '@livekit/components-styles';
 import SiteHeader from './components/SiteHeader';
 import MessagePresenceHeartbeat from './components/MessagePresenceHeartbeat';
+import IncomingCallListener from './components/IncomingCallListener';
 import { getLinkedUser } from '@/lib/linked-user';
 
 export const metadata: Metadata = {
@@ -41,6 +43,7 @@ export default async function RootLayout({
 
         {/* App-wide online presence heartbeat */}
         {user && <MessagePresenceHeartbeat />}
+        {user && <IncomingCallListener />}
 
         {children}
 

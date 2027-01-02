@@ -16,6 +16,7 @@ import {
   Pause,
   Paperclip,
   Pin,
+  Phone,
   Play,
   Reply,
   Search,
@@ -37,6 +38,7 @@ import {
 } from 'react';
 
 import IdentityAvatar from './IdentityAvatar';
+import LiveKitCallOverlay from './LiveKitCallOverlay';
 
 type MessageMediaItem = {
   media_id: string;
@@ -127,6 +129,14 @@ type ForwardRecipient = {
   name: string;
   preferred_username: string | null;
   picture: string | null;
+};
+
+type ActiveCall = {
+  callReference: string;
+  callType: 'AUDIO' | 'VIDEO';
+  token: string;
+  url: string;
+  isHost: boolean;
 };
 
 type PendingAttachment = {
@@ -655,6 +665,8 @@ export default function ConversationView({
   const [locationBusy, setLocationBusy] = useState(false);
   const [activeLiveLocationId, setActiveLiveLocationId] = useState<string | null>(null);
   const [activeLiveLocationExpiresAt, setActiveLiveLocationExpiresAt] = useState<string | null>(null);
+  const [startingCall, setStartingCall] = useState<'AUDIO' | 'VIDEO' | null>(null);
+  const [activeCall, setActiveCall] = useState<ActiveCall | null>(null);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
   const pendingScrollAdjustmentRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
   const messageInputRef = useRef<HTMLTextAreaElement>(null);
@@ -2013,7 +2025,68 @@ export default function ConversationView({
   const hasDraft = Boolean(content.trim()) || pendingFiles.length > 0;
   const canSubmit = participant.can_send && !sending && !isRecording && !requestingMicrophone && hasDraft;
 
+  async function startCall(callType: 'AUDIO' | 'VIDEO') {
+    if (!participant.can_send || startingCall) return;
+    setStartingCall(callType);
+    setError('');
+    try {
+      const createResponse = await fetch('/api/calls', {
+        method: 'POST',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ conversationId, callType }),
+      });
+      const createPayload = await readJson<{
+        callReference?: string;
+        message?: string;
+      }>(createResponse);
+      if (!createResponse.ok || !createPayload?.callReference) {
+        throw new Error(createPayload?.message || 'The call could not be started.');
+      }
+
+      const tokenResponse = await fetch(
+        `/api/calls/${encodeURIComponent(createPayload.callReference)}/token`,
+        {
+          method: 'POST',
+          credentials: 'same-origin',
+          cache: 'no-store',
+        },
+      );
+      const tokenPayload = await readJson<{
+        token?: string;
+        url?: string;
+        callType?: 'AUDIO' | 'VIDEO';
+        callReference?: string;
+        isHost?: boolean;
+        message?: string;
+      }>(tokenResponse);
+      if (!tokenResponse.ok || !tokenPayload?.token || !tokenPayload.url) {
+        throw new Error(tokenPayload?.message || 'A secure call connection could not be created.');
+      }
+
+      setActiveCall({
+        callReference: tokenPayload.callReference || createPayload.callReference,
+        callType: tokenPayload.callType || callType,
+        token: tokenPayload.token,
+        url: tokenPayload.url,
+        isHost: Boolean(tokenPayload.isHost),
+      });
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'The call could not be started.');
+    } finally {
+      setStartingCall(null);
+    }
+  }
+
   return (
+    <>
+    {activeCall && (
+      <LiveKitCallOverlay
+        {...activeCall}
+        onClose={() => setActiveCall(null)}
+      />
+    )}
     <section
       className="conversation-shell feed-item"
       style={{
@@ -2087,6 +2160,58 @@ export default function ConversationView({
             </small>
           )}
         </span>
+        {participant.can_send && (
+          <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 6 }}>
+            <button
+              type="button"
+              onClick={() => void startCall('AUDIO')}
+              disabled={startingCall !== null}
+              aria-label="Start audio call"
+              title="Start audio call"
+              style={{
+                width: 38,
+                minWidth: 38,
+                height: 38,
+                minHeight: 38,
+                padding: 0,
+                display: 'inline-grid',
+                placeItems: 'center',
+                border: '1px solid var(--border, #cbd5e1)',
+                borderRadius: '50%',
+                background: 'transparent',
+                color: 'inherit',
+                boxShadow: 'none',
+                cursor: startingCall ? 'wait' : 'pointer',
+              }}
+            >
+              <Phone size={17} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={() => void startCall('VIDEO')}
+              disabled={startingCall !== null}
+              aria-label="Start video call"
+              title="Start video call"
+              style={{
+                width: 38,
+                minWidth: 38,
+                height: 38,
+                minHeight: 38,
+                padding: 0,
+                display: 'inline-grid',
+                placeItems: 'center',
+                border: '1px solid var(--border, #cbd5e1)',
+                borderRadius: '50%',
+                background: 'transparent',
+                color: 'inherit',
+                boxShadow: 'none',
+                cursor: startingCall ? 'wait' : 'pointer',
+              }}
+            >
+              <Video size={17} aria-hidden="true" />
+            </button>
+          </div>
+        )}
         <button
           type="button"
           onClick={() => {
@@ -3300,5 +3425,6 @@ export default function ConversationView({
         }
       `}</style>
     </section>
+    </>
   );
 }

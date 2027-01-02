@@ -50,6 +50,9 @@ export default async function NotificationsPage() {
         conversationId: notification.conversation_id == null
           ? null
           : String(notification.conversation_id),
+        callReference: notification.call_reference == null
+          ? null
+          : String(notification.call_reference),
         tweetContent: typeof notification.tweet_content === 'string'
           ? notification.tweet_content
           : null,
