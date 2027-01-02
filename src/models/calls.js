@@ -77,6 +77,7 @@ async function expireMissedDirectCalls(client) {
            FROM call_participants cp
            WHERE cp.call_session_id = c.call_session_id
              AND cp.participant_status = 'JOINED'
+             AND cp.user_id <> c.initiated_by
          )
        RETURNING c.call_session_id, c.initiated_by
      )
